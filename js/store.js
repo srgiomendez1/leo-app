@@ -153,9 +153,47 @@ export async function savePlan(plan) {
   await fb.addDoc(fb.collection(fb.db, "families", FAMILY, "planHistory"), plan);
 }
 
+// ---------- Leo's photo (kept in the database, behind sign-in, never in the site code) ----------
+const LS_PHOTO = "leo.demo.photo";
+export function subscribePhoto(cb, onError) {
+  if (DEMO) { cb(localStorage.getItem(LS_PHOTO)); return () => {}; }
+  return fb.onSnapshot(
+    fb.doc(fb.db, "families", FAMILY, "meta", "photo"),
+    (d) => cb(d.exists() ? d.data().dataUrl : null),
+    (err) => onError && onError(err)
+  );
+}
+export async function savePhoto(dataUrl, by) {
+  if (DEMO) { localStorage.setItem(LS_PHOTO, dataUrl); return; }
+  await fb.setDoc(fb.doc(fb.db, "families", FAMILY, "meta", "photo"), { dataUrl, by, updatedAt: Date.now() });
+}
+
+// ---------- feedback ----------
+const LS_FB = "leo.demo.feedback";
+const fbSubs = new Set();
+const demoFb = () => JSON.parse(localStorage.getItem(LS_FB) || "[]");
+const demoFbSave = (l) => { localStorage.setItem(LS_FB, JSON.stringify(l)); fbSubs.forEach((cb) => cb([...l].sort((a, b) => b.at - a.at))); };
+export function subscribeFeedback(cb, onError) {
+  if (DEMO) { fbSubs.add(cb); cb(demoFb().sort((a, b) => b.at - a.at)); return () => fbSubs.delete(cb); }
+  const q = fb.query(fb.collection(fb.db, "families", FAMILY, "feedback"), fb.orderBy("at", "desc"));
+  return fb.onSnapshot(q, (snap) => cb(snap.docs.map((d) => ({ id: d.id, ...d.data() }))), (err) => onError && onError(err));
+}
+export async function addFeedback(item) {
+  item = clean({ ...item, at: Date.now(), status: "open" });
+  if (DEMO) return demoFbSave([...demoFb(), { ...item, id: "f" + Math.random().toString(36).slice(2) }]);
+  await fb.addDoc(fb.collection(fb.db, "families", FAMILY, "feedback"), item);
+}
+export async function updateFeedback(id, patch) {
+  patch = clean({ ...patch, updatedAt: Date.now() });
+  if (DEMO) return demoFbSave(demoFb().map((f) => (f.id === id ? { ...f, ...patch } : f)));
+  await fb.updateDoc(fb.doc(fb.db, "families", FAMILY, "feedback", id), patch);
+}
+
 export function resetDemo() {
   localStorage.removeItem(LS_EV);
   localStorage.removeItem(LS_PLAN);
+  localStorage.removeItem(LS_PHOTO);
+  localStorage.removeItem(LS_FB);
   location.reload();
 }
 

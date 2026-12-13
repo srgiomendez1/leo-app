@@ -34,7 +34,8 @@
 
   <main id="app" hidden>
     <header class="top">
-      <div class="brand">Leo</div>
+      <div class="brand"><button id="photo-btn" class="avatar" title="Leo's photo (tap to change)"><img id="photo" alt="" hidden><span id="photo-ph">👶</span></button>Leo</div>
+      <input type="file" id="photo-in" accept="image/*" hidden>
       <div class="who"><span id="who"></span> <button id="btn-signout" class="link">Sign out</button></div>
     </header>
 
@@ -42,12 +43,14 @@
     <section id="view-plan" class="view" hidden></section>
     <section id="view-trends" class="view" hidden></section>
     <section id="view-history" class="view" hidden></section>
+    <section id="view-feedback" class="view" hidden></section>
 
     <nav class="tabs">
       <button data-view="today" class="on"><span>☀️</span>Today</button>
       <button data-view="plan"><span>📋</span>Plan</button>
       <button data-view="trends"><span>📈</span>Trends</button>
       <button data-view="history"><span>🗂️</span>History</button>
+      <button data-view="feedback"><span>💬</span>Feedback</button>
     </nav>
   </main>
 

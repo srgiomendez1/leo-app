@@ -63,15 +63,17 @@ function onDataError(err) {
 }
 
 function stopSubs() {
-  st.unsub && st.unsub();
-  st.unsubPlan && st.unsubPlan();
-  st.unsub = st.unsubPlan = null;
+  for (const k of ["unsub", "unsubPlan", "unsubPhoto", "unsubFb"]) { st[k] && st[k](); st[k] = null; }
 }
 function startSubs(since) {
   st.unsub && st.unsub();
   st.since = since;
   st.unsub = S.subscribeEvents(since, (list) => { st.events = list; render(); }, onDataError);
-  if (!st.unsubPlan) st.unsubPlan = S.subscribePlan((p) => { st.plan = p || DEFAULT_PLAN; render(); }, onDataError);
+  if (!st.unsubPlan) {
+    st.unsubPlan = S.subscribePlan((p) => { st.plan = p || DEFAULT_PLAN; render(); }, onDataError);
+    st.unsubPhoto = S.subscribePhoto(showPhoto, onDataError);
+    st.unsubFb = S.subscribeFeedback((l) => { st.feedback = l; if (st.view === "feedback") render(); }, onDataError);
+  }
 }
 
 // ---------------- navigation ----------------
@@ -79,7 +81,7 @@ document.querySelectorAll(".tabs button").forEach((b) => {
   b.onclick = () => {
     st.view = b.dataset.view;
     document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("on", x === b));
-    ["today", "plan", "trends", "history"].forEach((v) => ($("#view-" + v).hidden = v !== st.view));
+    ["today", "plan", "trends", "history", "feedback"].forEach((v) => ($("#view-" + v).hidden = v !== st.view));
     scrollTo(0, 0);
     render();
   };
@@ -88,7 +90,7 @@ setInterval(() => st.view === "today" && !$("#sheet").open && render(), 60e3);
 
 function render() {
   if (!st.user || !st.plan) return;
-  ({ today: renderToday, plan: renderPlan, trends: renderTrends, history: renderHistory })[st.view]();
+  ({ today: renderToday, plan: renderPlan, trends: renderTrends, history: renderHistory, feedback: renderFeedback })[st.view]();
 }
 
 // ---------------- shared bits ----------------
@@ -387,6 +389,64 @@ function renderHistory() {
   $("#h-feed").onclick = () => feedSheet(null, defaultT);
   $("#h-sleep").onclick = () => sleepSheet({ mode: "past", at: defaultT });
   wireList(root);
+}
+
+// ---------------- PHOTO ----------------
+function showPhoto(dataUrl) {
+  $("#photo").hidden = !dataUrl;
+  $("#photo-ph").hidden = !!dataUrl;
+  if (dataUrl) $("#photo").src = dataUrl;
+}
+$("#photo-btn").onclick = () => $("#photo-in").click();
+$("#photo-in").onchange = async (ev) => {
+  const file = ev.target.files[0];
+  ev.target.value = "";
+  if (!file) return;
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(file); });
+    const k = Math.min(1, 480 / Math.max(img.width, img.height));
+    const c = document.createElement("canvas");
+    c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    const url = c.toDataURL("image/jpeg", 0.82);
+    showPhoto(url);
+    await S.savePhoto(url, st.user.email);
+  } catch (e) { alert("Couldn't use that photo: " + (e.message || e)); }
+};
+
+// ---------------- FEEDBACK ----------------
+const FB_KINDS = [["fix", "Something needs a fix"], ["idea", "Idea or wish"], ["other", "Other"]];
+function renderFeedback() {
+  const root = $("#view-feedback"), list = st.feedback || [];
+  const open = list.filter((f) => f.status !== "done");
+  root.innerHTML = `
+    <form class="card" id="fb-form" style="display:grid;gap:.7rem">
+      <h2>Tell us what to tweak</h2>
+      <div class="muted">Anything that's confusing, broken or missing. Everyone signed in can see this list.</div>
+      ${chipsHTML("kind", FB_KINDS, "fix")}
+      <textarea name="text" rows="4" required placeholder="e.g. The feed button should remember the last amount"></textarea>
+      <button class="btn primary">Send</button>
+    </form>
+    <div class="card"><h3>${open.length} open</h3>${list.length ? list.map((f) => `
+      <div class="fb-item ${f.status === "done" ? "done" : ""}"><div class="fb-text">${esc(f.text)}</div>
+        <div class="fb-meta"><span>${esc(FB_KINDS.find((k) => k[0] === f.kind)?.[1] || "")} · ${esc(nameOf(f.by))} · ${fmtDay(f.at)}</span>
+        <button class="btn small" data-fb="${f.id}" data-to="${f.status === "done" ? "open" : "done"}">${f.status === "done" ? "Reopen" : "Mark done"}</button></div></div>`).join("")
+      : `<p class="muted">No feedback yet.</p>`}</div>`;
+  const f = $("#fb-form", root);
+  f.addEventListener("click", (ev) => {
+    const c = ev.target.closest(".chip");
+    if (!c) return;
+    c.parentElement.querySelectorAll(".chip").forEach((x) => x.classList.toggle("on", x === c));
+    f.elements.kind.value = c.dataset.val;
+  });
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const text = f.elements.text.value.trim();
+    if (!text) return;
+    await S.addFeedback({ text, kind: f.elements.kind.value, by: st.user.email });
+    render();
+  };
+  root.querySelectorAll("[data-fb]").forEach((b) => (b.onclick = () => S.updateFeedback(b.dataset.fb, { status: b.dataset.to, by2: st.user.email })));
 }
 
 // ---------------- sheets (bottom dialogs) ----------------
