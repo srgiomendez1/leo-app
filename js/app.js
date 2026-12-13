@@ -196,7 +196,7 @@ function renderToday() {
   root.innerHTML = `
     <div class="dayhead"><div><div class="date">${esc(fmtLongDay(now))}</div>
       <div class="muted">${hello}, ${esc(nameOf(st.user.email, st.user.displayName))}${sundayFootball ? " · 🏈 Sunday: go Lions!" : ""}</div></div>
-      <img src="icons/lion.svg" alt="" class="dayhead-lion"></div>
+      <img src="icons/lion-sm.png" alt="" class="dayhead-lion"></div>
     ${status}
     <div class="actions">
       <button class="btn primary" id="b-feed">🍼 Log feed</button>

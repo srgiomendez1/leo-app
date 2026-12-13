@@ -1,6 +1,6 @@
 // Network first, cache as fallback, so the app opens offline but always
 // picks up new versions when online. Firebase traffic is never cached here.
-const CACHE = "leo-v6";
+const CACHE = "leo-v7";
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
 self.addEventListener("fetch", (e) => {
