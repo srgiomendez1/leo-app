@@ -24,7 +24,7 @@ export const DEFAULT_PLAN = {
     "If he's asleep on you and you're getting drowsy, move him to his crib or bassinet.",
     "No pillows, blankets, bumpers or toys in the crib.",
   ],
-  notes: "Times come from the sleep plan on the Info tab. Awake stretches of about 2 to 2.5 hours; let the logs move it. Daytime feeds aren't fixed, so add them here (Edit) if you want them on the printout.",
+  notes: "Times come from the sleep plan guide below. Awake stretches of about 2 to 2.5 hours; let the logs move it. Daytime feeds aren't fixed, so add them here (Edit) if you want them on the printout.",
 };
 
 // Plans saved from the old starter keep showing the new times until someone edits them.

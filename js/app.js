@@ -255,7 +255,7 @@ function renderPlan() {
   const kindLbl = { feed: "feed", nap: "nap", bed: "bedtime", night: "night", other: "" };
   root.innerHTML = `
     <div class="card"><div class="plan-head"><div><h2>${esc(p.title || "Leo's day")}</h2>
-      <div class="muted">${p.effective ? "Starting " + esc(p.effective) + " · " : ""}${p.updatedAt ? "updated " + fmtDay(p.updatedAt) + (p.updatedBy ? " by " + esc(nameOf(p.updatedBy)) : "") : "from the sleep plan on the Info tab"}</div></div>
+      <div class="muted">${p.effective ? "Starting " + esc(p.effective) + " · " : ""}${p.updatedAt ? "updated " + fmtDay(p.updatedAt) + (p.updatedBy ? " by " + esc(nameOf(p.updatedBy)) : "") : "from the sleep plan guide below"}</div></div>
       <div class="no-print" style="display:flex;gap:.4rem"><button class="btn small" id="p-edit">Edit</button><button class="btn small primary" id="p-print">Print</button></div></div>
       <table class="plan-table">${items.map((it, i) => `<tr class="${i < currentIdx ? "past" : i === currentIdx ? "current" : ""}">
         <td class="time">${esc(fmtHHMM(it.time))}</td>

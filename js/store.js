@@ -282,6 +282,8 @@ export function resetDemo() {
   localStorage.removeItem(LS_FB);
   localStorage.removeItem(LS_PH);
   localStorage.removeItem(LS_PHF);
+  localStorage.removeItem(LS_INFO);
+  localStorage.removeItem(LS_IC);
   location.reload();
 }
 
