@@ -63,7 +63,7 @@ function onDataError(err) {
 }
 
 function stopSubs() {
-  for (const k of ["unsub", "unsubPlan", "unsubPhoto", "unsubFb"]) { st[k] && st[k](); st[k] = null; }
+  for (const k of ["unsub", "unsubPlan", "unsubPhoto", "unsubFb", "unsubInfo", "unsubIc"]) { st[k] && st[k](); st[k] = null; }
 }
 function startSubs(since) {
   st.unsub && st.unsub();
@@ -73,6 +73,9 @@ function startSubs(since) {
     st.unsubPlan = S.subscribePlan((p) => { st.plan = p || DEFAULT_PLAN; render(); }, onDataError);
     st.unsubPhoto = S.subscribePhoto(showPhoto, onDataError);
     st.unsubFb = S.subscribeFeedback((l) => { st.feedback = l; if (st.view === "feedback") render(); }, onDataError);
+    st.unsubInfo = S.subscribeInfo((d) => { st.info = d; if (st.view === "info" && !st.editingInfo) render(); }, onDataError);
+    st.unsubIc = S.subscribeInfoComments((l) => { st.infoComments = l; if (st.view === "info" && !st.editingInfo) render(); }, onDataError);
+    importInfoFromLink();
   }
 }
 
@@ -81,7 +84,7 @@ document.querySelectorAll(".tabs button").forEach((b) => {
   b.onclick = () => {
     st.view = b.dataset.view;
     document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("on", x === b));
-    ["today", "plan", "trends", "history", "feedback"].forEach((v) => ($("#view-" + v).hidden = v !== st.view));
+    ["today", "plan", "trends", "history", "info", "feedback"].forEach((v) => ($("#view-" + v).hidden = v !== st.view));
     scrollTo(0, 0);
     render();
   };
@@ -90,7 +93,7 @@ setInterval(() => st.view === "today" && !$("#sheet").open && render(), 60e3);
 
 function render() {
   if (!st.user || !st.plan) return;
-  ({ today: renderToday, plan: renderPlan, trends: renderTrends, history: renderHistory, feedback: renderFeedback })[st.view]();
+  ({ today: renderToday, plan: renderPlan, trends: renderTrends, history: renderHistory, info: renderInfo, feedback: renderFeedback })[st.view]();
 }
 
 // ---------------- shared bits ----------------
@@ -475,6 +478,124 @@ $("#photo-in").onchange = async (ev) => {
     await S.savePhoto(url, st.user.email);
   } catch (e) { alert("Couldn't use that photo: " + (e.message || e)); }
 };
+
+// ---------------- USEFUL INFO ----------------
+// The page's text lives in Firestore (behind sign-in), never in this public code.
+// Format: "## Heading", "### Subheading", "- bullet", "1. numbered", "| a | b |" tables,
+// "> note" for a highlighted box, "---" for a line, **bold**, blank line between paragraphs.
+const inline = (s) => esc(s).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
+const slug = (s) => "i-" + s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+function mdToHTML(text) {
+  const lines = String(text || "").replace(/\r/g, "").split("\n");
+  let html = "", i = 0;
+  const toc = [];
+  while (i < lines.length) {
+    const L = lines[i];
+    if (!L.trim()) { i++; continue; }
+    let m;
+    if ((m = L.match(/^(#{2,3})\s+(.*)$/))) {
+      const tag = m[1].length === 2 ? "h2" : "h3";
+      if (tag === "h2") toc.push(m[2]);
+      html += `<${tag} id="${slug(m[2])}">${inline(m[2])}</${tag}>`; i++; continue;
+    }
+    if (/^---+\s*$/.test(L)) { html += "<hr>"; i++; continue; }
+    if (/^\s*\|/.test(L)) {
+      const rows = [];
+      while (i < lines.length && /^\s*\|/.test(lines[i])) {
+        const cells = lines[i].trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+        if (!cells.every((c) => /^:?-{2,}:?$/.test(c))) rows.push(cells);
+        i++;
+      }
+      const [head, ...body] = rows;
+      html += `<div class="tbl"><table><tr>${head.map((c) => `<th>${inline(c)}</th>`).join("")}</tr>${body.map((r) => `<tr>${r.map((c) => `<td>${inline(c)}</td>`).join("")}</tr>`).join("")}</table></div>`;
+      continue;
+    }
+    if (/^\s*[-*]\s+/.test(L) || /^\s*\d+[.)]\s+/.test(L)) {
+      const ordered = /^\s*\d/.test(L), re = ordered ? /^\s*\d+[.)]\s+/ : /^\s*[-*]\s+/;
+      const items = [];
+      while (i < lines.length && re.test(lines[i])) { items.push(lines[i].replace(re, "")); i++; }
+      html += `<${ordered ? "ol" : "ul"}>${items.map((t) => `<li>${inline(t)}</li>`).join("")}</${ordered ? "ol" : "ul"}>`;
+      continue;
+    }
+    if (/^>\s?/.test(L)) {
+      const buf = [];
+      while (i < lines.length && /^>\s?/.test(lines[i])) { buf.push(lines[i].replace(/^>\s?/, "")); i++; }
+      html += `<p class="warn">${inline(buf.join(" "))}</p>`; continue;
+    }
+    const buf = [];
+    while (i < lines.length && lines[i].trim() && !/^(#{2,3}\s|---|\s*\||\s*[-*]\s|\s*\d+[.)]\s|>)/.test(lines[i])) { buf.push(lines[i]); i++; }
+    if (!buf.length) { buf.push(lines[i]); i++; }
+    html += `<p>${inline(buf.join(" "))}</p>`;
+  }
+  return { html, toc };
+}
+
+function renderInfo() {
+  const root = $("#view-info"), d = st.info, comments = st.infoComments || [];
+  if (st.editingInfo) {
+    root.innerHTML = `
+      <form class="card" id="info-form" style="display:grid;gap:.7rem">
+        <h2>Edit useful info</h2>
+        <div class="muted">"## " starts a section, "- " a bullet, "1. " a numbered step, **bold**, and "> " a highlighted note. Everyone sees your changes right away, and older versions are kept.</div>
+        <textarea name="text" rows="22" style="font-size:.9rem">${esc(d?.text || "")}</textarea>
+        <div class="actions"><button type="button" class="btn" id="info-cancel">Cancel</button><button class="btn primary">Save</button></div>
+      </form>`;
+    $("#info-cancel").onclick = () => { st.editingInfo = false; render(); };
+    $("#info-form").onsubmit = async (ev) => {
+      ev.preventDefault();
+      await S.saveInfo(ev.target.elements.text.value, st.user.email);
+      st.editingInfo = false; render();
+    };
+    return;
+  }
+  const { html, toc } = mdToHTML(d?.text);
+  root.innerHTML = `
+    <div class="card md">
+      <h2 style="margin-top:0">📘 Useful info</h2>
+      ${d?.text ? `<div class="toc no-print">${toc.map((t) => `<a href="#${slug(t)}">${esc(t)}</a>`).join("")}</div>${html}
+        <p class="muted">Updated ${fmtDay(d.updatedAt)} ${fmtTime(d.updatedAt)} by ${esc(nameOf(d.by))}</p>`
+      : `<p class="muted">Nothing here yet. Tap Edit to add notes everyone should read.</p>`}
+      <div class="actions no-print"><button class="btn" id="info-edit">✏️ Edit</button><button class="btn" id="info-print">🖨️ Print</button></div>
+    </div>
+    <div class="card no-print" id="comments"><h3>Comments (${comments.length})</h3>
+      ${comments.map((c) => `<div class="fb-item"><div class="fb-text">${esc(c.text)}</div>
+        <div class="fb-meta"><span>${esc(nameOf(c.by))} · ${fmtDay(c.at)} ${fmtTime(c.at)}</span>
+        ${c.by === st.user.email ? `<button class="btn small" data-ic="${c.id}">Delete</button>` : ""}</div></div>`).join("") || `<p class="muted">No comments yet.</p>`}
+      <form id="ic-form" style="display:grid;gap:.6rem;margin-top:.6rem">
+        <textarea name="text" rows="3" required placeholder="A question, an update, or what worked last night"></textarea>
+        <button class="btn primary">Post comment</button>
+      </form>
+    </div>`;
+  $("#info-edit").onclick = () => { st.editingInfo = true; render(); };
+  $("#info-print").onclick = () => { document.body.classList.add("print-info"); window.print(); setTimeout(() => document.body.classList.remove("print-info"), 500); };
+  root.querySelectorAll(".toc a").forEach((a) => (a.onclick = (ev) => { ev.preventDefault(); document.getElementById(a.getAttribute("href").slice(1))?.scrollIntoView({ behavior: "smooth" }); }));
+  $("#ic-form").onsubmit = async (ev) => {
+    ev.preventDefault();
+    const text = ev.target.elements.text.value.trim();
+    if (!text) return;
+    await S.addInfoComment(text, st.user.email);
+  };
+  root.querySelectorAll("[data-ic]").forEach((b) => (b.onclick = () => confirm("Delete your comment?") && S.deleteInfoComment(b.dataset.ic)));
+}
+
+// A one-time link (#import-info=...) loads text into the page. The text rides in the
+// link itself, so it never sits in this public code.
+async function importInfoFromLink() {
+  const m = location.hash.match(/^#import-info=([A-Za-z0-9_-]+)$/);
+  if (!m) return;
+  history.replaceState(null, "", location.pathname + location.search);
+  try {
+    const b64 = m[1].replace(/-/g, "+").replace(/_/g, "/");
+    const bytes = Uint8Array.from(atob(b64 + "===".slice((b64.length + 3) % 4)), (c) => c.charCodeAt(0));
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+    const text = await new Response(stream).text();
+    if (!confirm("Load the shared Useful info page from this link? It replaces what's there now (the old version is kept).")) return;
+    await S.saveInfo(text, st.user.email);
+    document.querySelector('.tabs [data-view="info"]').click();
+  } catch (e) {
+    alert("That link didn't work: " + (e.message || e));
+  }
+}
 
 // ---------------- FEEDBACK ----------------
 const FB_KINDS = [["fix", "Something needs a fix"], ["idea", "Idea or wish"], ["other", "Other"]];

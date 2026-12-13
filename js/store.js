@@ -197,6 +197,38 @@ export async function updateFeedback(id, patch) {
   await fb.updateDoc(fb.doc(fb.db, "families", FAMILY, "feedback", id), patch);
 }
 
+// ---------- useful info (one shared page + comments) ----------
+// info/current: { text (simple markdown), updatedAt, by }; older versions go to infoHistory.
+const LS_INFO = "leo.demo.info", LS_IC = "leo.demo.infoComments";
+const infoSubs = new Set(), icSubs = new Set();
+const demoIc = () => JSON.parse(localStorage.getItem(LS_IC) || "[]");
+const demoIcSave = (l) => { localStorage.setItem(LS_IC, JSON.stringify(l)); icSubs.forEach((cb) => cb([...l].sort((a, b) => a.at - b.at))); };
+export function subscribeInfo(cb, onError) {
+  if (DEMO) { infoSubs.add(cb); const r = localStorage.getItem(LS_INFO); cb(r ? JSON.parse(r) : null); return () => infoSubs.delete(cb); }
+  return fb.onSnapshot(fb.doc(fb.db, "families", FAMILY, "info", "current"),
+    (d) => cb(d.exists() ? d.data() : null), (err) => onError && onError(err));
+}
+export async function saveInfo(text, by) {
+  const doc = clean({ text, by, updatedAt: Date.now() });
+  if (DEMO) { localStorage.setItem(LS_INFO, JSON.stringify(doc)); infoSubs.forEach((cb) => cb(doc)); return; }
+  await fb.setDoc(fb.doc(fb.db, "families", FAMILY, "info", "current"), doc);
+  await fb.addDoc(fb.collection(fb.db, "families", FAMILY, "infoHistory"), doc);
+}
+export function subscribeInfoComments(cb, onError) {
+  if (DEMO) { icSubs.add(cb); cb(demoIc().sort((a, b) => a.at - b.at)); return () => icSubs.delete(cb); }
+  const q = fb.query(fb.collection(fb.db, "families", FAMILY, "infoComments"), fb.orderBy("at"));
+  return fb.onSnapshot(q, (snap) => cb(snap.docs.map((d) => ({ id: d.id, ...d.data() }))), (err) => onError && onError(err));
+}
+export async function addInfoComment(text, by) {
+  const c = clean({ text, by, at: Date.now() });
+  if (DEMO) return demoIcSave([...demoIc(), { ...c, id: "c" + Math.random().toString(36).slice(2) }]);
+  await fb.addDoc(fb.collection(fb.db, "families", FAMILY, "infoComments"), c);
+}
+export async function deleteInfoComment(id) {
+  if (DEMO) return demoIcSave(demoIc().filter((c) => c.id !== id));
+  await fb.deleteDoc(fb.doc(fb.db, "families", FAMILY, "infoComments", id));
+}
+
 export function resetDemo() {
   localStorage.removeItem(LS_EV);
   localStorage.removeItem(LS_PLAN);
