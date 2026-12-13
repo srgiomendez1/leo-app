@@ -1,0 +1,1053 @@
+import * as S from "./store.js";
+import {
+  PLACES, PLACE_ORDER, FOODS, FOOD_ORDER, MIN, startOfDay, addDays, dayKey,
+  fmtDur, fmtTime, fmtDay, fmtOz, sleepEnd, independentStretches, dailySummary, avg,
+} from "./stats.js";
+import { DEFAULT_PLAN, isOldStarter } from "./plan-default.js";
+
+const $ = (s, r = document) => r.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+const st = {
+  user: null, events: [], plan: null, view: "today", since: 0, unsub: null, unsubPlan: null,
+  histDay: startOfDay(Date.now()), range: 7, editingPlan: false, charts: [],
+};
+
+// ---------------- boot / auth ----------------
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+if (S.isDemo) {
+  $("#demo-banner").hidden = false;
+  $("#demo-reset").onclick = () => confirm("Reset the demo data?") && S.resetDemo();
+}
+
+// Started at the end of this file, once every helper below is defined.
+const boot = () => S.initAuth((u) => {
+  st.user = u;
+  $("#signin").hidden = !!u;
+  $("#denied").hidden = true;
+  $("#app").hidden = !u;
+  if (!u) { stopSubs(); return; }
+  $("#who").textContent = nameOf(u.email, u.displayName);
+  startSubs(startOfDay(addDays(Date.now(), -34)));
+});
+
+$("#btn-google").onclick = async () => {
+  try { await S.signInGoogle(); } catch (e) { $("#signin-msg").textContent = "Google sign-in didn't finish: " + (e.message || e); }
+};
+$("#email-form").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const email = $("#email-in").value.trim().toLowerCase();
+  if (S.isDemo) { $("#signin-msg").textContent = "Demo mode: no email is sent."; return; }
+  try {
+    await S.sendEmailLink(email);
+    $("#signin-msg").textContent = `Link sent to ${email}. Open it on this same phone or computer. Check spam if it doesn't arrive in a minute.`;
+  } catch (e) { $("#signin-msg").textContent = "Couldn't send the link: " + (e.message || e); }
+};
+$("#btn-signout").onclick = () => S.signOut();
+$("#btn-denied-out").onclick = () => S.signOut();
+
+function nameOf(email, displayName) {
+  if (!email) return "";
+  if (displayName) return displayName.split(" ")[0];
+  // No emails are kept in the site's code: derive a first name from the address.
+  const n = email.split("@")[0].split(/[._-]/)[0].replace(/\d+/g, "");
+  return n ? n[0].toUpperCase() + n.slice(1) : email;
+}
+
+function onDataError(err) {
+  if (String(err.code).includes("permission-denied")) {
+    $("#app").hidden = true;
+    $("#denied").hidden = false;
+    $("#denied-email").textContent = st.user?.email || "";
+  } else console.error(err);
+}
+
+function stopSubs() {
+  for (const k of ["unsub", "unsubPlan", "unsubPhoto", "unsubFb", "unsubInfo", "unsubIc", "unsubPh"]) { st[k] && st[k](); st[k] = null; }
+  st.photoDay = null;
+}
+function startSubs(since) {
+  st.unsub && st.unsub();
+  st.since = since;
+  st.unsub = S.subscribeEvents(since, (list) => { st.events = list; render(); }, onDataError);
+  if (!st.unsubPlan) {
+    st.unsubPlan = S.subscribePlan((p) => { st.plan = !p || isOldStarter(p) ? DEFAULT_PLAN : p; render(); }, onDataError);
+    st.unsubPhoto = S.subscribePhoto(showPhoto, onDataError);
+    st.unsubFb = S.subscribeFeedback((l) => { st.feedback = l; if (st.view === "feedback") render(); }, onDataError);
+    const planIdle = () => st.view === "plan" && !st.editingInfo && !st.editingPlan && !(document.activeElement?.closest?.("#ic-form"));
+    st.unsubInfo = S.subscribeInfo((d) => { st.info = d; if (planIdle()) render(); }, onDataError);
+    st.unsubIc = S.subscribeInfoComments((l) => { st.infoComments = l; if (planIdle()) render(); }, onDataError);
+    importInfoFromLink();
+  }
+}
+
+// ---------------- navigation ----------------
+document.querySelectorAll(".tabs button").forEach((b) => {
+  b.onclick = () => {
+    st.view = b.dataset.view;
+    st.gallery = false;
+    document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("on", x === b));
+    ["today", "plan", "trends", "history", "feedback"].forEach((v) => ($("#view-" + v).hidden = v !== st.view));
+    scrollTo(0, 0);
+    render();
+  };
+});
+setInterval(() => st.view === "today" && !$("#sheet").open && render(), 60e3);
+
+function render() {
+  if (!st.user || !st.plan) return;
+  ({ today: renderToday, plan: renderPlan, trends: renderTrends, history: renderHistory, feedback: renderFeedback })[st.view]();
+}
+
+// ---------------- shared bits ----------------
+const openSleep = () => [...st.events].reverse().find((e) => e.kind === "sleep" && e.end == null);
+const lastOf = (kind) => [...st.events].reverse().find((e) => e.kind === kind && (kind !== "sleep" || e.end != null));
+const toInput = (t) => {
+  const d = new Date(t - new Date(t).getTimezoneOffset() * MIN);
+  return d.toISOString().slice(0, 16);
+};
+const fromInput = (s) => (s ? new Date(s).getTime() : null);
+
+function evIcon(e) {
+  if (e.kind === "feed") return { formula: "🍼", breast: "🤱", solids: "🥣", other: "🍽️" }[e.food] || "🍼";
+  return PLACES[e.place]?.indep ? "🛏️" : "🤗";
+}
+function evLine(e) {
+  if (e.kind === "feed") {
+    const what = FOODS[e.food]?.label || "Feed";
+    return { main: `${e.oz ? fmtOz(e.oz) + " oz " : ""}${what}`, sub: e.note || "" };
+  }
+  const dur = fmtDur((sleepEnd(e) - e.t) / MIN);
+  const l = e.learning?.on
+    ? ` · sleep learning: ${e.learning.checks ?? 0} check-ins, ${e.learning.minutesToSleep ?? "?"} min to sleep`
+    : "";
+  return {
+    main: `${e.end == null ? "Sleeping" : "Slept"} ${dur} · ${PLACES[e.place]?.short || e.place}`,
+    sub: (e.note || "") + l,
+  };
+}
+function listHTML(evs) {
+  if (!evs.length) return `<p class="muted">Nothing logged yet.</p>`;
+  return `<ul class="list">${evs.map((e) => {
+    const l = evLine(e);
+    const t = e.kind === "sleep" ? `${fmtTime(e.t)}–${e.end ? fmtTime(e.end) : "now"}` : fmtTime(e.t);
+    return `<li data-id="${e.id}"><div class="ic">${evIcon(e)}</div><div class="main"><div>${esc(l.main)}</div>
+      <div class="sub">${esc(l.sub)}${e.by ? ` · ${esc(nameOf(e.by))}` : ""}</div></div><div class="t">${t}</div></li>`;
+  }).join("")}</ul>`;
+}
+function wireList(root) {
+  root.querySelectorAll(".list li[data-id]").forEach((li) => {
+    li.onclick = () => {
+      const e = st.events.find((x) => x.id === li.dataset.id);
+      if (e) e.kind === "feed" ? feedSheet(e) : sleepSheet({ event: e });
+    };
+  });
+}
+
+// A horizontal bar for [a, b): sleep blocks colored by place, feed ticks.
+function stripHTML(a, b, withAxis = true) {
+  const span = b - a, now = Date.now();
+  const pct = (t) => ((Math.min(Math.max(t, a), b) - a) / span) * 100;
+  let html = `<div class="strip">`;
+  for (const e of st.events) {
+    if (e.kind === "sleep" && sleepEnd(e) > a && e.t < b) {
+      const l = pct(e.t), w = pct(sleepEnd(e)) - l;
+      html += `<div class="blk" style="left:${l}%;width:${Math.max(w, 0.4)}%;background:${PLACES[e.place]?.color || "#999"}"></div>`;
+    }
+  }
+  for (const e of st.events) if (e.kind === "feed" && e.t >= a && e.t < b) html += `<div class="feed" style="left:${pct(e.t)}%"></div>`;
+  if (now > a && now < b) html += `<div class="now" style="left:${pct(now)}%"></div>`;
+  html += `</div>`;
+  if (withAxis) {
+    const ticks = [0, 0.25, 0.5, 0.75, 1].map((f) => fmtTime(a + f * span).replace(":00", ""));
+    html += `<div class="strip-axis">${ticks.map((t) => `<span>${t}</span>`).join("")}</div>`;
+  }
+  return html;
+}
+const legendHTML = () => `<div class="legend">${PLACE_ORDER.map((p) => `<span><i style="background:${PLACES[p].color}"></i>${PLACES[p].short}</span>`).join("")}
+  <span><i style="background:#24313a;width:3px"></i>Feed</span></div>`;
+
+// ---------------- TODAY ----------------
+// ---------------- big numbers, awake gauge ----------------
+const bigDur = (min) => {
+  min = Math.max(0, Math.round(min));
+  const h = Math.floor(min / 60), m = min % 60;
+  return h ? `<b>${h}</b><small>hr</small> <b>${m}</b><small>min</small>` : `<b>${m}</b><small>min</small>`;
+};
+const bigNum = (n, unit) => `<b>${n}</b><small>${unit}</small>`;
+const WAKE = () => ({ min: 120, max: 150, ...(st.plan?.wakeWindow || {}) });
+function gaugeHTML(mins, fromT) {
+  const ww = WAKE(), max = 180, cx = 120, cy = 112, r = 92;
+  const ang = (v) => ((150 + (240 * Math.min(Math.max(v, 0), max)) / max) * Math.PI) / 180;
+  const pt = (v, rr) => [cx + rr * Math.cos(ang(v)), cy + rr * Math.sin(ang(v))].map((x) => x.toFixed(1));
+  const arc = (a, b, rr) => { const [x1, y1] = pt(a, rr), [x2, y2] = pt(b, rr); return `M${x1} ${y1}A${rr} ${rr} 0 ${(240 * (b - a)) / max > 180 ? 1 : 0} 1 ${x2} ${y2}`; };
+  let ticks = "";
+  for (let v = 0; v <= max; v += 10) {
+    const major = v % 60 === 0, mid = v % 30 === 0;
+    const [x1, y1] = pt(v, r), [x2, y2] = pt(v, r - (major ? 13 : mid ? 9 : 5));
+    ticks += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" class="${major ? "tk-major" : "tk"}"/>`;
+    if (major) { const [lx, ly] = pt(v, r - 26); ticks += `<text x="${lx}" y="${ly}" class="tk-lbl">${v ? v / 60 + "h" : "0"}</text>`; }
+  }
+  const [nx, ny] = pt(mins, r - 20);
+  const winA = fromT + ww.min * MIN, winB = fromT + ww.max * MIN;
+  const cap = mins < ww.min ? `Nap window ${fmtTime(winA)} to ${fmtTime(winB)}`
+    : mins <= ww.max ? `In his nap window now, until ${fmtTime(winB)}`
+    : `Past his usual window by ${fmtDur(mins - ww.max)}`;
+  return `<div class="gauge"><svg viewBox="0 0 240 190" role="img" aria-label="Awake ${fmtDur(mins)}">
+      <path d="${arc(0, max, r + 6)}" class="g-rim"/>
+      <path d="${arc(ww.min, ww.max, r - 4)}" class="g-win"/>
+      ${ticks}
+      <line x1="${cx}" y1="${cy}" x2="${nx}" y2="${ny}" class="g-needle"/>
+      <circle cx="${cx}" cy="${cy}" r="6" class="g-hub"/>
+      <text x="${cx}" y="${cy + 44}" class="g-big">${fmtDur(mins).replace("h ", " hr ").replace(/m$/, " min")}</text>
+      <text x="${cx}" y="${cy + 64}" class="g-sub">awake</text>
+    </svg><div class="g-cap">${esc(cap)}</div></div>`;
+}
+
+function renderToday() {
+  const root = $("#view-today"), now = Date.now();
+  const open = openSleep();
+  const lastFeed = lastOf("feed");
+  let status;
+  if (open) {
+    const mins = (now - open.t) / MIN;
+    status = `<div class="card"><div class="status"><div class="big-emoji">${PLACES[open.place]?.indep ? "😴" : "🤗"}</div><div>
+      <div class="what">Sleeping</div><div class="bignum">${bigDur(mins)}</div>
+      <div class="muted">Since ${fmtTime(open.t)} · ${esc(PLACES[open.place]?.label)}${open.learning?.on ? " · sleep learning" : ""}</div></div></div>
+      <div class="status-actions"><button class="btn teal big" id="b-wake">Woke up</button><button class="btn big" id="b-move">Moved him</button></div></div>`;
+  } else {
+    const lastSleep = lastOf("sleep");
+    const feedLine = lastFeed ? `Last feed ${fmtDur((now - lastFeed.t) / MIN)} ago (${fmtTime(lastFeed.t)}${lastFeed.oz ? ", " + fmtOz(lastFeed.oz) + " oz" : ""})` : "No feeds logged yet";
+    status = lastSleep
+      ? `<div class="card">${gaugeHTML((now - lastSleep.end) / MIN, lastSleep.end)}<div class="muted center">${feedLine}</div></div>`
+      : `<div class="card"><div class="status"><div class="big-emoji">👶</div><div>
+      <div class="what">Awake</div><div class="muted">${feedLine}</div></div></div></div>`;
+  }
+  const [r] = dailySummary(st.events, startOfDay(now), 1);
+  const next = nextPlanItem();
+  const todays = st.events.filter((e) => e.t >= startOfDay(now) || (e.kind === "sleep" && sleepEnd(e) > startOfDay(now))).reverse();
+
+  const hr = new Date(now).getHours();
+  const hello = hr < 12 ? "Good morning" : hr < 17 ? "Good afternoon" : "Good evening";
+  const sundayFootball = new Date(now).getDay() === 0 && [8, 9, 10, 11, 0, 1].includes(new Date(now).getMonth());
+  wantPhotos(dayKey(now));
+  root.innerHTML = `
+    <div class="dayhead"><div><div class="date">${esc(fmtLongDay(now))}</div>
+      <div class="muted">${hello}, ${esc(nameOf(st.user.email, st.user.displayName))}${sundayFootball ? " · 🏈 Sunday: go Lions!" : ""}</div></div>
+      <img src="icons/lion-sm.png" alt="" class="dayhead-lion"></div>
+    ${status}
+    <div class="actions">
+      <button class="btn primary" id="b-feed">🍼 Log feed</button>
+      ${open ? `<button class="btn" id="b-past">➕ Past sleep</button>` : `<button class="btn teal" id="b-sleep">😴 Start sleep</button>`}
+      ${open ? "" : `<button class="btn wide" id="b-past">➕ Add a past sleep</button>`}
+    </div>
+    <div class="tiles">
+      <div class="tile"><div class="num">${bigNum(fmtOz(r.oz), "oz")}</div><div class="lbl">today · ${r.feeds} feeds</div></div>
+      <div class="tile"><div class="num">${bigDur(r.sleepMin)}</div><div class="lbl">sleep today</div></div>
+      <div class="tile"><div class="num">${r.longestIndep ? bigDur(r.longestIndep) : "–"}</div><div class="lbl">longest on his own</div></div>
+    </div>
+    ${next ? `<div class="card next"><h3>Next on the plan · ${next.when}</h3><div class="what" style="font-weight:700">${esc(next.item.what)}</div>
+      ${next.item.details ? `<div class="muted">${esc(next.item.details)}</div>` : ""}
+      ${reminderHTML()}</div>` : ""}
+    <div class="card"><h3>Last 24 hours</h3>${stripHTML(now - 864e5, now)}${legendHTML()}</div>
+    <div class="card"><h3>Today</h3>${listHTML(todays)}</div>
+    ${photosHTML(dayKey(now))}`;
+
+  $("#b-feed").onclick = () => feedSheet();
+  $("#b-sleep") && ($("#b-sleep").onclick = () => sleepSheet({ mode: "start" }));
+  root.querySelectorAll("#b-past").forEach((b) => (b.onclick = () => sleepSheet({ mode: "past" })));
+  $("#b-wake") && ($("#b-wake").onclick = () => sleepSheet({ event: open, mode: "wake" }));
+  $("#b-move") && ($("#b-move").onclick = () => moveSheet(open));
+  wireList(root);
+  wirePhotos(root);
+}
+
+function reminderHTML() {
+  const p = st.plan;
+  if (!p?.dos?.length && !p?.donts?.length) return "";
+  return `<details style="margin-top:.6rem"><summary class="muted">Do and don't</summary><div class="dodont" style="margin-top:.5rem">
+    <div class="do"><h3>Do</h3><ul>${(p.dos || []).map((d) => `<li>${esc(d)}</li>`).join("")}</ul></div>
+    <div class="dont"><h3>Don't</h3><ul>${(p.donts || []).map((d) => `<li>${esc(d)}</li>`).join("")}</ul></div></div></details>`;
+}
+
+// ---------------- PLAN ----------------
+const hhmm = () => { const d = new Date(); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
+const fmtHHMM = (s) => { if (!s) return ""; const [h, m] = s.split(":").map(Number); const d = new Date(); d.setHours(h, m, 0, 0); return fmtTime(d); };
+const sortedItems = () => [...(st.plan.items || [])].sort((a, b) => (a.time || "").localeCompare(b.time || ""));
+
+function nextPlanItem() {
+  const items = sortedItems().filter((i) => i.time);
+  if (!items.length) return null;
+  const now = hhmm();
+  const n = items.find((i) => i.time > now);
+  return n ? { item: n, when: fmtHHMM(n.time) } : { item: items[0], when: "tomorrow " + fmtHHMM(items[0].time) };
+}
+
+function renderPlan() {
+  const root = $("#view-plan");
+  if (st.editingPlan) return renderPlanEdit(root);
+  if (st.editingInfo) return renderInfoEdit(root);
+  const p = st.plan, items = sortedItems(), now = hhmm();
+  let currentIdx = -1;
+  items.forEach((it, i) => { if (it.time && it.time <= now) currentIdx = i; });
+  const kindLbl = { feed: "feed", nap: "nap", bed: "bedtime", night: "night", other: "" };
+  root.innerHTML = `
+    <div class="card"><div class="plan-head"><div><h2>${esc(p.title || "Leo's day")}</h2>
+      <div class="muted">${p.effective ? "Starting " + esc(p.effective) + " · " : ""}${p.updatedAt ? "updated " + fmtDay(p.updatedAt) + (p.updatedBy ? " by " + esc(nameOf(p.updatedBy)) : "") : "from the sleep plan guide below"}</div></div>
+      <div class="no-print" style="display:flex;gap:.4rem"><button class="btn small" id="p-edit">Edit</button><button class="btn small primary" id="p-print">Print</button></div></div>
+      <table class="plan-table">${items.map((it, i) => `<tr class="${i < currentIdx ? "past" : i === currentIdx ? "current" : ""}">
+        <td class="time">${esc(fmtHHMM(it.time))}</td>
+        <td><span class="what">${esc(it.what)}</span>${kindLbl[it.kind] ? `<span class="kind">${kindLbl[it.kind]}</span>` : ""}
+        ${it.details ? `<div class="muted">${esc(it.details)}</div>` : ""}</td></tr>`).join("")}</table></div>
+    <div class="card dodont"><div class="do"><h3>Do</h3><ul>${(p.dos || []).map((d) => `<li>${esc(d)}</li>`).join("")}</ul></div>
+      <div class="dont"><h3>Don't</h3><ul>${(p.donts || []).map((d) => `<li>${esc(d)}</li>`).join("")}</ul></div></div>
+    ${p.notes ? `<div class="card"><h3>Notes</h3><div style="white-space:pre-wrap">${esc(p.notes)}</div></div>` : ""}
+    ${guideHTML()}
+    <div class="hand-log"><h2>Leo's log · date: ____________</h2>
+      <table><tr><th style="width:14%">Time</th><th style="width:22%">Feed (oz, type)</th><th style="width:22%">Sleep (start–end)</th><th style="width:18%">Where</th><th>Notes</th></tr>
+      ${"<tr><td></td><td></td><td></td><td></td><td></td></tr>".repeat(18)}</table>
+      <p style="font-size:9pt">Where: crib · bassinet (parents' room) · nursery crib · on a parent (parents' room) · on a parent (nursery)</p></div>`;
+  $("#p-edit").onclick = () => { st.editingPlan = true; render(); };
+  $("#p-print").onclick = () => window.print();
+  wireGuide(root);
+}
+
+function renderPlanEdit(root) {
+  const p = st.plan;
+  const kinds = [["feed", "Feed"], ["nap", "Nap"], ["bed", "Bedtime"], ["night", "Night"], ["other", "Other"]];
+  const rowHTML = (it = {}) => `<div class="edit-row">
+      <div class="stack"><input type="time" name="time" value="${esc(it.time || "")}">
+        <select name="kind">${kinds.map(([k, l]) => `<option value="${k}" ${it.kind === k ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+      <div class="stack"><input name="what" placeholder="What" value="${esc(it.what || "")}"><input name="details" placeholder="Details (optional)" value="${esc(it.details || "")}"></div>
+      <button type="button" class="btn small del" title="Remove">✕</button></div>`;
+  root.innerHTML = `<form id="plan-form">
+    <div class="card"><h2>Edit plan</h2>
+      <div class="row2"><div class="field"><label>Title</label><input name="title" value="${esc(p.title || "")}"></div>
+      <div class="field"><label>Starting on</label><input name="effective" value="${esc(p.effective || "")}" placeholder="e.g. Dec 23"></div></div></div>
+    <div class="card"><h3>Schedule</h3><div id="rows">${sortedItems().map(rowHTML).join("")}</div>
+      <button type="button" class="btn small" id="add-row">+ Add a step</button></div>
+    <div class="card"><div class="field"><label>Do (one per line)</label><textarea name="dos" rows="5">${esc((p.dos || []).join("\n"))}</textarea></div>
+      <div class="field"><label>Don't (one per line)</label><textarea name="donts" rows="5">${esc((p.donts || []).join("\n"))}</textarea></div>
+      <div class="field"><label>Notes</label><textarea name="notes" rows="4">${esc(p.notes || "")}</textarea></div></div>
+    <div class="sheet-actions"><button type="button" class="btn" id="cancel">Cancel</button><button class="btn primary">Save plan</button></div></form>`;
+  const rows = $("#rows", root);
+  const wireDel = () => rows.querySelectorAll(".del").forEach((b) => (b.onclick = () => b.closest(".edit-row").remove()));
+  wireDel();
+  $("#add-row", root).onclick = () => { rows.insertAdjacentHTML("beforeend", rowHTML()); wireDel(); };
+  $("#cancel", root).onclick = () => { st.editingPlan = false; render(); };
+  $("#plan-form", root).onsubmit = async (ev) => {
+    ev.preventDefault();
+    const f = ev.target.elements;
+    const items = [...rows.querySelectorAll(".edit-row")].map((r) => ({
+      time: $("[name=time]", r).value, kind: $("[name=kind]", r).value,
+      what: $("[name=what]", r).value.trim(), details: $("[name=details]", r).value.trim(),
+    })).filter((i) => i.what);
+    const lines = (s) => s.split("\n").map((x) => x.trim()).filter(Boolean);
+    await S.savePlan({
+      title: f.title.value.trim(), effective: f.effective.value.trim(), items,
+      dos: lines(f.dos.value), donts: lines(f.donts.value), notes: f.notes.value.trim(), updatedBy: st.user.email,
+    });
+    st.editingPlan = false;
+    render();
+  };
+}
+
+// ---------------- TRENDS ----------------
+function renderTrends() {
+  const root = $("#view-trends"), n = st.range, today = startOfDay(Date.now());
+  const from = addDays(today, -(n - 1));
+  const rows = dailySummary(st.events, from, n);
+  const done = rows.slice(0, -1).filter((r) => r.feeds || r.sleepMin); // full days with data
+  const best = rows.reduce((b, r) => (r.longestIndep > (b?.longestIndep || 0) ? r : b), null);
+  const attempts = rows.flatMap((r) => r.attempts);
+  root.innerHTML = `
+    <div class="range">${[7, 14, 30].map((d) => `<button class="chip ${d === n ? "on" : ""}" data-r="${d}">${d} days</button>`).join("")}</div>
+    <div class="tiles four">
+      <div class="tile"><div class="num">${bigNum(fmtOz(avg(done.map((r) => r.oz))), "oz")}</div><div class="lbl">avg oz a day</div></div>
+      <div class="tile"><div class="num">${bigDur(avg(done.map((r) => r.sleepMin)))}</div><div class="lbl">avg sleep a day</div></div>
+      <div class="tile"><div class="num">${bigDur(avg(done.map((r) => r.longestIndep)))}</div><div class="lbl">avg longest on his own</div></div>
+      <div class="tile"><div class="num">${best ? bigDur(best.longestIndep) : "–"}</div><div class="lbl">best on his own${best ? " (" + fmtDay(best.day) + ")" : ""}</div></div>
+    </div>
+    <div class="card"><h3>Longest stretch on his own (minutes)</h3><div class="chart-box"><canvas id="c-indep"></canvas></div>
+      <p class="muted">Crib, bassinet or nursery crib, back to back moves counted as one stretch.</p></div>
+    <div class="card"><h3>Sleep by place (hours a day)</h3><div class="chart-box"><canvas id="c-sleep"></canvas></div></div>
+    <div class="card"><h3>Ounces a day by type</h3><div class="chart-box"><canvas id="c-oz"></canvas></div></div>
+    <div class="card"><h3>Sleep learning attempts</h3>${attempts.length
+      ? `<div class="chart-box"><canvas id="c-learn"></canvas></div>`
+      : `<p class="muted">None logged yet. Turn on "Sleep learning attempt" when you put him down.</p>`}</div>
+    <div class="card"><h3>Sleep map</h3><div class="heat">${[...rows].reverse().map((r) =>
+      `<div>${fmtDay(r.day).replace(/,.*$/, "")}<br><span class="muted">${new Date(r.day).getMonth() + 1}/${new Date(r.day).getDate()}</span></div>${stripHTML(r.day, addDays(r.day, 1), false)}`).join("")}</div>
+      <div class="strip-axis" style="margin-left:4.6rem"><span>12a</span><span>6a</span><span>12p</span><span>6p</span><span>12a</span></div>${legendHTML()}</div>`;
+  root.querySelectorAll("[data-r]").forEach((b) => (b.onclick = () => { st.range = +b.dataset.r; render(); }));
+  drawCharts(rows, attempts);
+}
+
+function drawCharts(rows, attempts) {
+  if (!window.Chart) { setTimeout(() => st.view === "trends" && render(), 300); return; }
+  st.charts.forEach((c) => c.destroy());
+  st.charts = [];
+  const labels = rows.map((r) => `${new Date(r.day).getMonth() + 1}/${new Date(r.day).getDate()}`);
+  const base = { responsive: true, maintainAspectRatio: false, plugins: { legend: { labels: { boxWidth: 12, font: { size: 11 } } } } };
+  const stacked = { ...base, scales: { x: { stacked: true, grid: { display: false } }, y: { stacked: true, beginAtZero: true } } };
+  st.charts.push(new Chart($("#c-indep"), {
+    type: "line",
+    data: { labels, datasets: [{ label: "minutes", data: rows.map((r) => Math.round(r.longestIndep)), borderColor: "#0076b6", backgroundColor: "rgba(0,118,182,.14)", fill: true, tension: .3 }] },
+    options: { ...base, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true } } },
+  }));
+  st.charts.push(new Chart($("#c-sleep"), {
+    type: "bar",
+    data: { labels, datasets: PLACE_ORDER.map((p) => ({ label: PLACES[p].short, data: rows.map((r) => +(r.sleepBy[p] / 60).toFixed(2)), backgroundColor: PLACES[p].color })) },
+    options: stacked,
+  }));
+  st.charts.push(new Chart($("#c-oz"), {
+    type: "bar",
+    data: { labels, datasets: FOOD_ORDER.map((f) => ({ label: FOODS[f].label, data: rows.map((r) => +r.ozBy[f].toFixed(1)), backgroundColor: FOODS[f].color })) },
+    options: stacked,
+  }));
+  if (attempts.length) {
+    st.charts.push(new Chart($("#c-learn"), {
+      type: "bar",
+      data: {
+        labels: attempts.map((e) => `${new Date(e.t).getMonth() + 1}/${new Date(e.t).getDate()} ${fmtTime(e.t)}`),
+        datasets: [
+          { label: "Minutes to fall asleep", data: attempts.map((e) => e.learning.minutesToSleep ?? null), backgroundColor: "#8fb3cf" },
+          { label: "Check-ins", data: attempts.map((e) => e.learning.checks ?? null), backgroundColor: "#d9a066" },
+          { label: "Then slept (min)", data: attempts.map((e) => e.end ? Math.round((e.end - e.t) / MIN) : null), backgroundColor: "#0076b6" },
+        ],
+      },
+      options: { ...base, scales: { x: { grid: { display: false } }, y: { beginAtZero: true } } },
+    }));
+  }
+}
+
+// ---------------- HISTORY ----------------
+// ---------------- month calendar (History) ----------------
+const monthStart = (t) => { const d = new Date(t); d.setDate(1); d.setHours(0, 0, 0, 0); return d.getTime(); };
+const addMonths = (t, n) => { const d = new Date(t); d.setMonth(d.getMonth() + n, 1); return startOfDay(d.getTime()); };
+function wantCalPhotos(m0, nd) {
+  const mk = dayKey(m0);
+  st.calPhotos = st.calPhotos || {};
+  if (mk in st.calPhotos) return;
+  st.calPhotos[mk] = null;
+  S.getPhotosRange(mk, dayKey(addDays(m0, nd - 1))).then((list) => {
+    const by = {};
+    for (const p of list) (by[p.day] = by[p.day] || []).push(p);
+    st.calPhotos[mk] = by;
+    if (st.view === "history" && !st.gallery) render();
+  }).catch((e) => { delete st.calPhotos[mk]; onDataError(e); });
+}
+function calendarHTML() {
+  const m0 = st.calMonth ?? monthStart(st.histDay), d0 = new Date(m0);
+  const nd = new Date(d0.getFullYear(), d0.getMonth() + 1, 0).getDate();
+  const rows = dailySummary(st.events, m0, nd);
+  const mode = st.calMode || "sleep", today = startOfDay(Date.now());
+  if (mode === "photos") wantCalPhotos(m0, nd);
+  const ph = (st.calPhotos || {})[dayKey(m0)];
+  const sel = new Date(st.histDay);
+  let cells = "";
+  for (let i = 0; i < d0.getDay(); i++) cells += `<div></div>`;
+  rows.forEach((r, i) => {
+    const t = r.day, future = t > today, key = dayKey(t), pics = ph?.[key] || [];
+    let style = "", inner = "";
+    if (mode === "photos") {
+      if (pics.length) style = `background-image:url('${pics[0].thumb}')`;
+      if (pics.length > 1) inner = `<span class="cal-count">${pics.length}</span>`;
+    } else if (!future && r.sleepMin > 0) {
+      const p = Math.min(100, Math.round((r.sleepMin / 960) * 100));
+      style = `background:linear-gradient(to top, var(--wall) ${p}%, transparent ${p}%)`;
+      inner = `${Math.round(r.sleepMin / 60)}h`;
+    }
+    cells += `<button type="button" class="cal-day${t === today ? " today" : ""}${t === st.histDay ? " sel" : ""}${future ? " future" : ""}" data-calday="${t}" ${future ? "disabled" : ""}>
+      <span class="cal-n">${i + 1}</span><span class="cal-dot" style="${style}">${inner}</span></button>`;
+  });
+  const loading = mode === "photos" && !ph;
+  return `<div class="card cal">
+    <div class="cal-head"><div class="cal-big">${sel.getDate()}</div>
+      <div class="cal-wd">${sel.toLocaleDateString([], { weekday: "long" })}</div>
+      <div class="cal-month"><button class="link" id="cal-prev" aria-label="Previous month">‹</button>
+        <span>${d0.toLocaleDateString([], { month: "long", year: "numeric" })}</span>
+        <button class="link" id="cal-next" aria-label="Next month" ${addMonths(m0, 1) > today ? "disabled" : ""}>›</button></div></div>
+    <div class="cal-mode"><button class="chip ${mode === "sleep" ? "on" : ""}" data-calmode="sleep">😴 Sleep</button><button class="chip ${mode === "photos" ? "on" : ""}" data-calmode="photos">📷 Photos</button></div>
+    <div class="cal-grid">${["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"].map((d) => `<div class="cal-dow">${d}</div>`).join("")}${cells}</div>
+    <p class="muted small">${mode === "photos" ? (loading ? "Loading photos…" : "Each circle shows the day's first photo. Tap a day to open it.") : "Each circle fills with the day's total sleep (full at 16 hours). Tap a day to open it."}</p></div>`;
+}
+function wireCalendar(root) {
+  const m0 = st.calMonth ?? monthStart(st.histDay);
+  root.querySelectorAll("[data-calday]").forEach((b) => (b.onclick = () => { st.histDay = +b.dataset.calday; render(); }));
+  root.querySelectorAll("[data-calmode]").forEach((b) => (b.onclick = () => { st.calMode = b.dataset.calmode; render(); }));
+  $("#cal-prev").onclick = () => { st.calMonth = addMonths(m0, -1); render(); };
+  $("#cal-next").onclick = () => { st.calMonth = addMonths(m0, 1); render(); };
+}
+
+function renderHistory() {
+  const root = $("#view-history"), a = st.histDay, b = addDays(a, 1);
+  if (st.gallery) return renderGallery(root);
+  wantPhotos(dayKey(a));
+  if (st.calMonth == null) st.calMonth = monthStart(a);
+  const needFrom = Math.min(a, st.calMonth);
+  if (needFrom < st.since) startSubs(addDays(needFrom, -7));
+  const [r] = dailySummary(st.events, a, 1);
+  const evs = st.events.filter((e) => (e.t >= a && e.t < b) || (e.kind === "sleep" && e.t < a && sleepEnd(e) > a)).reverse();
+  root.innerHTML = `
+    ${calendarHTML()}
+    <div class="daynav"><button class="btn small" id="h-prev">‹ Prev</button>
+      <input type="date" id="h-date" value="${dayKey(a)}" style="width:auto">
+      <button class="btn small" id="h-next" ${b > Date.now() ? "disabled" : ""}>Next ›</button></div>
+    <div class="tiles">
+      <div class="tile"><div class="num">${bigNum(fmtOz(r.oz), "oz")}</div><div class="lbl">${r.feeds} feeds</div></div>
+      <div class="tile"><div class="num">${bigDur(r.sleepMin)}</div><div class="lbl">sleep</div></div>
+      <div class="tile"><div class="num">${r.longestIndep ? bigDur(r.longestIndep) : "–"}</div><div class="lbl">longest on his own</div></div>
+    </div>
+    <div class="card"><h3>${fmtDay(a)}</h3>${stripHTML(a, b)}${legendHTML()}</div>
+    <div class="card">${listHTML(evs)}</div>
+    <div class="actions"><button class="btn" id="h-feed">➕ Add feed</button><button class="btn" id="h-sleep">➕ Add sleep</button></div>
+    ${photosHTML(dayKey(a))}
+    <button class="btn big" id="h-gallery" style="margin-bottom:.9rem">🖼️ All photos, newest first</button>
+    <div class="card"><h3>Download entries</h3>
+      <p class="muted">Every feed and sleep logged so far, as a file you can open in Excel or Google Sheets.</p>
+      <div class="actions"><button class="btn" id="h-csv">⬇️ Spreadsheet (CSV)</button><button class="btn" id="h-json">⬇️ Full backup (JSON)</button></div></div>`;
+  $("#h-prev").onclick = () => { st.histDay = addDays(a, -1); st.calMonth = null; render(); };
+  $("#h-next").onclick = () => { st.histDay = addDays(a, 1); st.calMonth = null; render(); };
+  $("#h-date").onchange = (e) => { if (e.target.value) { st.histDay = startOfDay(new Date(e.target.value + "T12:00").getTime()); st.calMonth = null; render(); } };
+  const defaultT = Math.min(Date.now(), a + 12 * 3600e3);
+  $("#h-feed").onclick = () => feedSheet(null, defaultT);
+  $("#h-sleep").onclick = () => sleepSheet({ mode: "past", at: defaultT });
+  $("#h-csv").onclick = (ev) => downloadEntries("csv", ev.currentTarget);
+  $("#h-json").onclick = (ev) => downloadEntries("json", ev.currentTarget);
+  $("#h-gallery").onclick = () => { st.gallery = true; st.galleryList = null; scrollTo(0, 0); render(); };
+  wireCalendar(root);
+  wireList(root);
+  wirePhotos(root);
+}
+
+// ---------------- DOWNLOAD ----------------
+const xPad = (n) => String(n).padStart(2, "0");
+const xDate = (t) => { const d = new Date(t); return `${d.getFullYear()}-${xPad(d.getMonth() + 1)}-${xPad(d.getDate())}`; };
+const xTime = (t) => { const d = new Date(t); return `${xPad(d.getHours())}:${xPad(d.getMinutes())}`; };
+const csvCell = (v) => {
+  if (v == null) return "";
+  const s = String(v);
+  return /[",\n\r]/.test(s) || /^[=+\-@]/.test(s) ? `"${(/^[=+\-@]/.test(s) ? "'" : "") + s.replace(/"/g, '""')}"` : s;
+};
+export function entriesToCSV(events) {
+  const head = ["Type", "Date", "Start", "End", "Minutes", "Ounces", "Food", "Place", "On his own",
+    "Sleep learning", "Check-ins", "Minutes to fall asleep", "Outcome", "Note", "Logged by"];
+  const rows = events.map((e) => {
+    const by = nameOf(e.by);
+    if (e.kind === "feed") {
+      return ["Feed", xDate(e.t), xTime(e.t), "", "", e.oz ?? "", FOODS[e.food]?.label || e.food || "",
+        "", "", "", "", "", "", e.note || "", by];
+    }
+    const L = e.learning || {};
+    const end = e.end == null ? null : e.end;
+    return ["Sleep", xDate(e.t), xTime(e.t), end == null ? "still asleep" : xTime(end),
+      end == null ? "" : Math.round((end - e.t) / MIN), "", "", PLACES[e.place]?.label || e.place || "",
+      PLACES[e.place]?.indep ? "yes" : "no", L.on ? "yes" : "", L.on ? (L.checks ?? "") : "",
+      L.on ? (L.minutesToSleep ?? "") : "", L.on ? (Object.fromEntries(OUTCOMES)[L.outcome] || L.outcome || "") : "", e.note || "", by];
+  });
+  return [head, ...rows].map((r) => r.map(csvCell).join(",")).join("\r\n") + "\r\n";
+}
+async function downloadEntries(kind, btn) {
+  const label = btn.textContent;
+  btn.disabled = true; btn.textContent = "Preparing…";
+  try {
+    const events = await S.getAllEvents();
+    const stamp = xDate(Date.now());
+    let blob, name;
+    if (kind === "csv") {
+      blob = new Blob(["\ufeff" + entriesToCSV(events)], { type: "text/csv;charset=utf-8" });
+      name = `leo-entries-${stamp}.csv`;
+    } else {
+      const clean = events.map(({ by, ...e }) => ({ ...e, by: nameOf(by) }));
+      blob = new Blob([JSON.stringify({ exported: new Date().toISOString(), entries: clean, plan: st.plan }, null, 2)], { type: "application/json" });
+      name = `leo-backup-${stamp}.json`;
+    }
+    const file = new File([blob], name, { type: blob.type });
+    if (navigator.canShare && /iPhone|iPad|Android/i.test(navigator.userAgent) && navigator.canShare({ files: [file] })) {
+      try { await navigator.share({ files: [file], title: name }); return; } catch (e) { if (e.name === "AbortError") return; }
+    }
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  } catch (e) {
+    alert("Couldn't download the entries: " + (e.message || e));
+  } finally {
+    btn.disabled = false; btn.textContent = label;
+  }
+}
+
+// ---------------- PHOTO ----------------
+function showPhoto(dataUrl) {
+  $("#photo").hidden = !dataUrl;
+  $("#photo-ph").hidden = !!dataUrl;
+  if (dataUrl) $("#photo").src = dataUrl;
+}
+$("#photo-btn").onclick = () => $("#photo-in").click();
+$("#photo-in").onchange = async (ev) => {
+  const file = ev.target.files[0];
+  ev.target.value = "";
+  if (!file) return;
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(file); });
+    const k = Math.min(1, 480 / Math.max(img.width, img.height));
+    const c = document.createElement("canvas");
+    c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    const url = c.toDataURL("image/jpeg", 0.82);
+    showPhoto(url);
+    await S.savePhoto(url, st.user.email);
+  } catch (e) { alert("Couldn't use that photo: " + (e.message || e)); }
+};
+
+// ---------------- DAY PHOTOS ----------------
+// Kept in the database behind sign-in: a small thumbnail per photo, and a larger copy
+// loaded only when someone opens it.
+const fmtLongDay = (t) => new Date(t).toLocaleDateString([], { weekday: "long", month: "long", day: "numeric", year: "numeric" });
+function wantPhotos(day) {
+  if (st.photoDay === day) return;
+  st.unsubPh && st.unsubPh();
+  st.photoDay = day; st.dayPhotos = [];
+  st.unsubPh = S.subscribePhotosForDay(day, (l) => {
+    st.dayPhotos = l;
+    if (st.view === "today" || (st.view === "history" && !st.gallery)) render();
+  }, onDataError);
+}
+const thumbBtn = (p) => `<button type="button" class="pthumb" data-pid="${esc(p.id)}" title="${esc(p.caption || "")}"><img src="${esc(p.thumb)}" alt="${esc(p.caption || "photo")}" loading="lazy"></button>`;
+function photosHTML(day) {
+  const l = st.photoDay === day ? st.dayPhotos || [] : [];
+  return `<div class="card photos"><div class="plan-head"><h3 style="margin:0">📷 Photos (${l.length})</h3>
+      <button class="btn small primary" data-addphoto="${day}">+ Add photo</button></div>
+    ${l.length ? `<div class="pgrid">${l.map(thumbBtn).join("")}</div>` : `<p class="muted" style="margin:.5rem 0 0">No photos for this day yet.</p>`}</div>`;
+}
+function wirePhotos(root) {
+  root.querySelectorAll("[data-addphoto]").forEach((b) => (b.onclick = () => pickPhotos(b.dataset.addphoto)));
+  root.querySelectorAll("[data-pid]").forEach((b) => (b.onclick = () => {
+    const p = [...(st.dayPhotos || []), ...(st.galleryList || [])].find((x) => x.id === b.dataset.pid);
+    if (p) photoViewer(p);
+  }));
+}
+function pickPhotos(day) {
+  const inp = document.createElement("input");
+  inp.type = "file"; inp.accept = "image/*"; inp.multiple = true;
+  inp.onchange = () => inp.files.length && photoSheet([...inp.files], day);
+  inp.click();
+}
+const loadImg = (file) => new Promise((res, rej) => {
+  const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error("that file isn't a photo this phone can open")); i.src = URL.createObjectURL(file);
+});
+// Scale down and re-encode until the photo fits (Firestore keeps up to about 1 MB a record).
+function shrink(img, max, maxChars) {
+  let k = Math.min(1, max / Math.max(img.naturalWidth || img.width, img.naturalHeight || img.height));
+  for (let tries = 0; tries < 6; tries++) {
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round((img.naturalWidth || img.width) * k));
+    c.height = Math.max(1, Math.round((img.naturalHeight || img.height) * k));
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    for (const q of [0.82, 0.72, 0.62]) { const u = c.toDataURL("image/jpeg", q); if (u.length <= maxChars) return u; }
+    k *= 0.8;
+  }
+  throw new Error("the photo is too large");
+}
+// When the photo was taken, from its EXIF data (JPEG only); null if it can't be read.
+async function exifDate(file) {
+  const v = new DataView(await file.slice(0, 256 * 1024).arrayBuffer());
+  if (v.byteLength < 4 || v.getUint16(0) !== 0xffd8) return null;
+  let o = 2;
+  while (o + 10 < v.byteLength) {
+    const m = v.getUint16(o), len = v.getUint16(o + 2);
+    if ((m & 0xff00) !== 0xff00) return null;
+    if (m === 0xffe1 && v.getUint32(o + 4) === 0x45786966) {
+      const tiff = o + 10, le = v.getUint16(tiff) === 0x4949;
+      const u16 = (p) => v.getUint16(p, le), u32 = (p) => v.getUint32(p, le);
+      const str = (p, n) => { let s = ""; for (let i = 0; i < n - 1; i++) s += String.fromCharCode(v.getUint8(p + i)); return s; };
+      const scan = (ifd, want) => {
+        const out = {}, n = u16(ifd);
+        for (let i = 0; i < n; i++) { const e = ifd + 2 + i * 12, tag = u16(e); if (want.includes(tag)) out[tag] = { count: u32(e + 4), val: u32(e + 8) }; }
+        return out;
+      };
+      const a = scan(tiff + u32(tiff + 4), [0x8769, 0x0132]);
+      let s = null;
+      if (a[0x8769]) { const b = scan(tiff + a[0x8769].val, [0x9003]); if (b[0x9003]) s = str(tiff + b[0x9003].val, b[0x9003].count); }
+      if (!s && a[0x0132]) s = str(tiff + a[0x0132].val, a[0x0132].count);
+      const d = s && s.match(/^(\d{4}):(\d\d):(\d\d) (\d\d):(\d\d):(\d\d)/);
+      if (!d) return null;
+      const t = new Date(+d[1], d[2] - 1, +d[3], +d[4], +d[5], +d[6]).getTime();
+      return t > 0 && t <= Date.now() + 864e5 ? t : null;
+    }
+    o += 2 + len;
+  }
+  return null;
+}
+async function photoSheet(files, defaultDay) {
+  files = files.slice(0, 10);
+  const taken = await Promise.all(files.map((f) => exifDate(f).catch(() => null)));
+  const day = taken[0] ? dayKey(taken[0]) : defaultDay;
+  const previews = files.map((f) => URL.createObjectURL(f));
+  openSheet(`
+    <h2>Add ${files.length > 1 ? files.length + " photos" : "a photo"}</h2>
+    <div class="pgrid">${previews.map((u) => `<div class="pthumb"><img src="${u}" alt=""></div>`).join("")}</div>
+    <div class="field"><label>Date</label><input type="date" name="day" value="${day}" max="${dayKey(Date.now())}" required>
+      <div class="muted">${taken[0] ? `The photo says it was taken ${esc(fmtDay(taken[0]))} at ${esc(fmtTime(taken[0]))}.` : "Change it if the photo is from another day."}</div></div>
+    <div class="field"><label>Caption (optional)</label><input name="caption" maxlength="200" placeholder="e.g. First time rolling over"></div>
+    <div class="muted" id="ph-prog"></div>`,
+    async (f) => {
+      const d = f.day.value, caption = f.caption.value.trim();
+      for (let i = 0; i < files.length; i++) {
+        $("#ph-prog").textContent = `Saving ${i + 1} of ${files.length}…`;
+        const img = await loadImg(files[i]);
+        const t = taken[i] && dayKey(taken[i]) === d ? taken[i] : new Date(d + "T12:00").getTime() + i;
+        const data = shrink(img, 1600, 900000), thumb = shrink(img, 360, 45000);
+        await S.addPhoto({ day: d, t, caption, by: st.user.email, thumb }, data);
+        st.calPhotos = {};
+      }
+      previews.forEach((u) => URL.revokeObjectURL(u));
+      st.galleryList = null;
+      if (st.view === "history" && !st.gallery && d !== dayKey(st.histDay)) { st.histDay = startOfDay(new Date(d + "T12:00").getTime()); st.calMonth = null; render(); }
+      else if (st.gallery) render();
+    });
+}
+async function photoViewer(p) {
+  const mine = p.by === st.user.email;
+  form.innerHTML = `
+    <div class="pview"><img id="pv-img" src="${esc(p.thumb)}" alt="${esc(p.caption || "photo")}"></div>
+    <div><b>${esc(fmtLongDay(p.t))}</b>${p.caption && !mine ? ` · ${esc(p.caption)}` : ""}</div>
+    <div class="muted">Added by ${esc(nameOf(p.by))}</div>
+    ${mine ? `<div class="field"><label>Caption</label><input name="caption" maxlength="200" value="${esc(p.caption || "")}"></div>` : ""}
+    <div class="sheet-actions">${mine ? `<button type="button" class="btn warn" id="pv-del">Delete</button>` : ""}
+      <button type="button" class="btn" id="pv-dl">⬇️ Save</button><span class="spacer"></span>
+      ${mine ? `<button type="button" class="btn" id="pv-cap">Save caption</button>` : ""}
+      <button type="button" class="btn primary" id="pv-close">Close</button></div>`;
+  form.onsubmit = (ev) => ev.preventDefault();
+  dlg.showModal();
+  let full = null;
+  $("#pv-close").onclick = () => dlg.close();
+  $("#pv-dl").onclick = async () => {
+    const blob = await (await fetch(full || p.thumb)).blob();
+    const file = new File([blob], `leo-${p.day}.jpg`, { type: "image/jpeg" });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file] }); } catch (e) {} return; }
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = file.name; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  };
+  if (mine) {
+    $("#pv-del").onclick = async () => { if (confirm("Delete this photo for everyone?")) { await S.deletePhoto(p.id); st.galleryList = null; st.calPhotos = {}; dlg.close(); if (st.gallery) render(); } };
+    $("#pv-cap").onclick = async () => { await S.updatePhoto(p.id, { caption: form.elements.caption.value.trim() }); st.galleryList = null; dlg.close(); if (st.gallery) render(); };
+  }
+  full = await S.getPhotoFull(p.id).catch(() => null);
+  if (full && dlg.open && $("#pv-img")) $("#pv-img").src = full;
+}
+async function renderGallery(root) {
+  root.innerHTML = `<div class="daynav"><button class="btn small" id="g-back">‹ Back to the day</button><h2 style="margin:0">🖼️ All photos</h2><span></span></div>
+    <div id="g-list">${st.galleryList ? "" : `<p class="muted">Loading…</p>`}</div>`;
+  $("#g-back").onclick = () => { st.gallery = false; render(); };
+  if (!st.galleryList) {
+    try { st.galleryList = await S.getAllPhotos(); } catch (e) { onDataError(e); return; }
+    if (!st.gallery || st.view !== "history") return;
+  }
+  const groups = [];
+  for (const p of st.galleryList) { const g = groups[groups.length - 1]; g && g.day === p.day ? g.items.push(p) : groups.push({ day: p.day, items: [p] }); }
+  $("#g-list").innerHTML = groups.length ? groups.map((g) => `<div class="card"><div class="plan-head"><h3 style="margin:0">${esc(fmtLongDay(new Date(g.day + "T12:00").getTime()))}</h3>
+      <button class="btn small" data-goday="${g.day}">Open day</button></div><div class="pgrid">${g.items.map(thumbBtn).join("")}</div></div>`).join("")
+    : `<div class="card"><p class="muted">No photos yet. Add one from Today or from any day here in History.</p></div>`;
+  root.querySelectorAll("[data-goday]").forEach((b) => (b.onclick = () => { st.histDay = startOfDay(new Date(b.dataset.goday + "T12:00").getTime()); st.gallery = false; st.calMonth = null; scrollTo(0, 0); render(); }));
+  wirePhotos(root);
+}
+
+// ---------------- USEFUL INFO ----------------
+// The page's text lives in Firestore (behind sign-in), never in this public code.
+// Format: "## Heading", "### Subheading", "- bullet", "1. numbered", "| a | b |" tables,
+// "> note" for a highlighted box, "---" for a line, **bold**, blank line between paragraphs.
+const inline = (s) => esc(s).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
+const slug = (s) => "i-" + s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+function mdToHTML(text) {
+  const lines = String(text || "").replace(/\r/g, "").split("\n");
+  let html = "", i = 0;
+  const toc = [];
+  while (i < lines.length) {
+    const L = lines[i];
+    if (!L.trim()) { i++; continue; }
+    let m;
+    if ((m = L.match(/^(#{2,3})\s+(.*)$/))) {
+      const tag = m[1].length === 2 ? "h2" : "h3";
+      if (tag === "h2") toc.push(m[2]);
+      html += `<${tag} id="${slug(m[2])}">${inline(m[2])}</${tag}>`; i++; continue;
+    }
+    if (/^---+\s*$/.test(L)) { html += "<hr>"; i++; continue; }
+    if (/^\s*\|/.test(L)) {
+      const rows = [];
+      while (i < lines.length && /^\s*\|/.test(lines[i])) {
+        const cells = lines[i].trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+        if (!cells.every((c) => /^:?-{2,}:?$/.test(c))) rows.push(cells);
+        i++;
+      }
+      const [head, ...body] = rows;
+      html += `<div class="tbl"><table><tr>${head.map((c) => `<th>${inline(c)}</th>`).join("")}</tr>${body.map((r) => `<tr>${r.map((c) => `<td>${inline(c)}</td>`).join("")}</tr>`).join("")}</table></div>`;
+      continue;
+    }
+    if (/^\s*[-*]\s+/.test(L) || /^\s*\d+[.)]\s+/.test(L)) {
+      const ordered = /^\s*\d/.test(L), re = ordered ? /^\s*\d+[.)]\s+/ : /^\s*[-*]\s+/;
+      const items = [];
+      while (i < lines.length && re.test(lines[i])) { items.push(lines[i].replace(re, "")); i++; }
+      html += `<${ordered ? "ol" : "ul"}>${items.map((t) => `<li>${inline(t)}</li>`).join("")}</${ordered ? "ol" : "ul"}>`;
+      continue;
+    }
+    if (/^>\s?/.test(L)) {
+      const buf = [];
+      while (i < lines.length && /^>\s?/.test(lines[i])) { buf.push(lines[i].replace(/^>\s?/, "")); i++; }
+      html += `<p class="warn">${inline(buf.join(" "))}</p>`; continue;
+    }
+    const buf = [];
+    while (i < lines.length && lines[i].trim() && !/^(#{2,3}\s|---|\s*\||\s*[-*]\s|\s*\d+[.)]\s|>)/.test(lines[i])) { buf.push(lines[i]); i++; }
+    if (!buf.length) { buf.push(lines[i]); i++; }
+    html += `<p>${inline(buf.join(" "))}</p>`;
+  }
+  return { html, toc };
+}
+
+// The guide sits under the plan as fold-out sections, one per "## " heading.
+function splitSections(text) {
+  const out = [], pre = [];
+  let cur = null;
+  for (const line of String(text || "").replace(/\r/g, "").split("\n")) {
+    const m = line.match(/^##\s+(.*)$/);
+    if (m) { cur = { title: m[1].trim(), lines: [] }; out.push(cur); }
+    else (cur ? cur.lines : pre).push(line);
+  }
+  return { pre: pre.join("\n").trim(), sections: out.map((x) => ({ title: x.title, body: x.lines.join("\n") })) };
+}
+function guideHTML() {
+  const d = st.info, comments = st.infoComments || [];
+  st.openFolds = st.openFolds || new Set();
+  const { pre, sections } = splitSections(d?.text);
+  return `
+    <div class="card md guide">
+      <div class="plan-head"><h2 style="margin:0">📘 Sleep plan guide</h2>
+        <div class="no-print guide-btns"><button class="btn small" id="g-all">${sections.length && sections.every((s, i) => st.openFolds.has(i)) ? "Close all" : "Open all"}</button>
+        <button class="btn small" id="g-edit">Edit</button><button class="btn small" id="g-print">Print</button></div></div>
+      ${d?.text ? `${pre ? mdToHTML(pre).html : ""}
+        ${sections.map((sec, i) => `<details class="fold" data-fold="${i}" ${st.openFolds.has(i) ? "open" : ""}>
+          <summary>${inline(sec.title)}</summary><div class="fold-body">${mdToHTML(sec.body).html}</div></details>`).join("")}
+        <p class="muted" style="margin-top:.8rem">Updated ${fmtDay(d.updatedAt)} ${fmtTime(d.updatedAt)} by ${esc(nameOf(d.by))}</p>`
+      : `<p class="muted">Nothing here yet. Tap Edit to add notes everyone should read.</p>`}
+    </div>
+    <div class="card no-print" id="comments"><h3>💬 Comments (${comments.length})</h3>
+      ${comments.map((c) => `<div class="fb-item"><div class="fb-text">${esc(c.text)}</div>
+        <div class="fb-meta"><span>${esc(nameOf(c.by))} · ${fmtDay(c.at)} ${fmtTime(c.at)}</span>
+        ${c.by === st.user.email ? `<button class="btn small" data-ic="${c.id}">Delete</button>` : ""}</div></div>`).join("") || `<p class="muted">No comments yet.</p>`}
+      <form id="ic-form" style="display:grid;gap:.6rem;margin-top:.6rem">
+        <textarea name="text" rows="3" required placeholder="A question, an update, or what worked last night"></textarea>
+        <button class="btn primary">Post comment</button>
+      </form>
+    </div>`;
+}
+function wireGuide(root) {
+  const folds = [...root.querySelectorAll("details.fold")];
+  folds.forEach((f) => f.addEventListener("toggle", () => {
+    const i = +f.dataset.fold;
+    f.open ? st.openFolds.add(i) : st.openFolds.delete(i);
+    $("#g-all").textContent = folds.every((x) => x.open) ? "Close all" : "Open all";
+  }));
+  $("#g-all").onclick = () => { const open = !folds.every((x) => x.open); folds.forEach((f) => (f.open = open)); };
+  $("#g-edit").onclick = () => { st.editingInfo = true; scrollTo(0, 0); render(); };
+  $("#g-print").onclick = () => {
+    const was = folds.map((f) => f.open);
+    folds.forEach((f) => (f.open = true));
+    document.body.classList.add("print-info");
+    window.print();
+    setTimeout(() => { document.body.classList.remove("print-info"); folds.forEach((f, i) => (f.open = was[i])); }, 500);
+  };
+  $("#ic-form").onsubmit = async (ev) => {
+    ev.preventDefault();
+    const text = ev.target.elements.text.value.trim();
+    if (!text) return;
+    ev.target.elements.text.value = "";
+    await S.addInfoComment(text, st.user.email);
+  };
+  root.querySelectorAll("[data-ic]").forEach((b) => (b.onclick = () => confirm("Delete your comment?") && S.deleteInfoComment(b.dataset.ic)));
+}
+function renderInfoEdit(root) {
+  const d = st.info;
+  root.innerHTML = `
+    <form class="card" id="info-form" style="display:grid;gap:.7rem">
+      <h2>Edit the sleep plan guide</h2>
+      <div class="muted">Each "## " line starts a fold-out section. "- " makes a bullet, "1. " a numbered step, **bold** for bold, and "> " a highlighted note. Everyone sees your changes right away, and older versions are kept.</div>
+      <textarea name="text" rows="22" style="font-size:.9rem">${esc(d?.text || "")}</textarea>
+      <div class="actions"><button type="button" class="btn" id="info-cancel">Cancel</button><button class="btn primary">Save</button></div>
+    </form>`;
+  $("#info-cancel").onclick = () => { st.editingInfo = false; render(); };
+  $("#info-form").onsubmit = async (ev) => {
+    ev.preventDefault();
+    await S.saveInfo(ev.target.elements.text.value, st.user.email);
+    st.editingInfo = false; render();
+  };
+}
+
+// A one-time link (#import-info=...) loads text into the page. The text rides in the
+// link itself, so it never sits in this public code.
+async function importInfoFromLink() {
+  const m = location.hash.match(/^#import-info=([A-Za-z0-9_-]+)$/);
+  if (!m) return;
+  history.replaceState(null, "", location.pathname + location.search);
+  try {
+    const b64 = m[1].replace(/-/g, "+").replace(/_/g, "/");
+    const bytes = Uint8Array.from(atob(b64 + "===".slice((b64.length + 3) % 4)), (c) => c.charCodeAt(0));
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+    const text = await new Response(stream).text();
+    if (!confirm("Load the sleep plan guide from this link? It replaces what's there now (the old version is kept).")) return;
+    await S.saveInfo(text, st.user.email);
+    document.querySelector('.tabs [data-view="plan"]').click();
+  } catch (e) {
+    alert("That link didn't work: " + (e.message || e));
+  }
+}
+
+// ---------------- FEEDBACK ----------------
+const FB_KINDS = [["fix", "Something needs a fix"], ["idea", "Idea or wish"], ["other", "Other"]];
+function renderFeedback() {
+  const root = $("#view-feedback"), list = st.feedback || [];
+  const open = list.filter((f) => f.status !== "done");
+  root.innerHTML = `
+    <form class="card" id="fb-form" style="display:grid;gap:.7rem">
+      <h2>Tell us what to tweak</h2>
+      <div class="muted">Anything that's confusing, broken or missing. Everyone signed in can see this list.</div>
+      ${chipsHTML("kind", FB_KINDS, "fix")}
+      <textarea name="text" rows="4" required placeholder="e.g. The feed button should remember the last amount"></textarea>
+      <button class="btn primary">Send</button>
+    </form>
+    <div class="card"><h3>${open.length} open</h3>${list.length ? list.map((f) => `
+      <div class="fb-item ${f.status === "done" ? "done" : ""}"><div class="fb-text">${esc(f.text)}</div>
+        <div class="fb-meta"><span>${esc(FB_KINDS.find((k) => k[0] === f.kind)?.[1] || "")} · ${esc(nameOf(f.by))} · ${fmtDay(f.at)}</span>
+        <button class="btn small" data-fb="${f.id}" data-to="${f.status === "done" ? "open" : "done"}">${f.status === "done" ? "Reopen" : "Mark done"}</button></div></div>`).join("")
+      : `<p class="muted">No feedback yet.</p>`}</div>`;
+  const f = $("#fb-form", root);
+  f.addEventListener("click", (ev) => {
+    const c = ev.target.closest(".chip");
+    if (!c) return;
+    c.parentElement.querySelectorAll(".chip").forEach((x) => x.classList.toggle("on", x === c));
+    f.elements.kind.value = c.dataset.val;
+  });
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const text = f.elements.text.value.trim();
+    if (!text) return;
+    await S.addFeedback({ text, kind: f.elements.kind.value, by: st.user.email });
+    render();
+  };
+  root.querySelectorAll("[data-fb]").forEach((b) => (b.onclick = () => S.updateFeedback(b.dataset.fb, { status: b.dataset.to, by2: st.user.email })));
+}
+
+// ---------------- sheets (bottom dialogs) ----------------
+const dlg = $("#sheet"), form = $("#sheet-form");
+function chipsHTML(name, options, value) {
+  return `<div class="chips" data-name="${name}">${options.map(([v, l]) => `<button type="button" class="chip ${v === value ? "on" : ""}" data-val="${v}">${esc(l)}</button>`).join("")}</div>
+    <input type="hidden" name="${name}" value="${esc(value ?? "")}">`;
+}
+form.addEventListener("click", (ev) => {
+  const c = ev.target.closest(".chip");
+  if (!c || !c.parentElement.dataset.name) return;
+  const g = c.parentElement;
+  g.querySelectorAll(".chip").forEach((x) => x.classList.toggle("on", x === c));
+  form.elements[g.dataset.name].value = c.dataset.val;
+  form.dispatchEvent(new CustomEvent("chip", { detail: { name: g.dataset.name, val: c.dataset.val } }));
+});
+function openSheet(html, onSave, onDelete) {
+  form.innerHTML = html + `<div class="sheet-actions">${onDelete ? `<button type="button" class="btn warn" id="s-del">Delete</button>` : ""}
+    <span class="spacer"></span><button type="button" class="btn" id="s-cancel">Cancel</button><button class="btn primary" id="s-save">Save</button></div>`;
+  $("#s-cancel").onclick = () => dlg.close();
+  if (onDelete) $("#s-del").onclick = async () => { if (confirm("Delete this entry?")) { await onDelete(); dlg.close(); } };
+  form.onsubmit = async (ev) => {
+    ev.preventDefault();
+    $("#s-save").disabled = true;
+    try { if ((await onSave(form.elements)) !== false) dlg.close(); }
+    catch (e) { alert("Couldn't save: " + (e.message || e)); }
+    finally { const b = $("#s-save"); if (b) b.disabled = false; }
+  };
+  dlg.showModal();
+}
+
+function feedSheet(e = null, at = Date.now()) {
+  const lastFeed = lastOf("feed");
+  const food = e?.food || (lastFeed?.food === "solids" ? "formula" : lastFeed?.food) || "formula";
+  openSheet(`
+    <h2>${e ? "Edit feed" : "Log a feed"}</h2>
+    <div class="field"><label>When</label><input type="datetime-local" name="t" value="${toInput(e?.t ?? at)}" required></div>
+    <div class="field"><span class="lab">Type</span>${chipsHTML("food", FOOD_ORDER.map((f) => [f, FOODS[f].label]), food)}</div>
+    <div class="field"><label>Ounces</label>
+      <div class="chips" style="margin-bottom:.4rem">${[1, 2, 3, 4, 5, 6, 7, 8].map((o) => `<button type="button" class="chip oz" data-oz="${o}">${o}</button>`).join("")}</div>
+      <input type="number" name="oz" inputmode="decimal" step="0.25" min="0" max="16" value="${e?.oz ?? ""}" placeholder="e.g. 5.5"></div>
+    <div class="field"><label>Note</label><input name="note" value="${esc(e?.note || "")}" placeholder="e.g. new food, spit up"></div>`,
+    async (f) => {
+      const data = { kind: "feed", t: fromInput(f.t.value), food: f.food.value || "formula", oz: f.oz.value === "" ? null : +f.oz.value, note: f.note.value.trim() };
+      if (e) await S.updateEvent(e.id, data); else await S.addEvent({ ...data, by: st.user.email });
+    },
+    e ? () => S.deleteEvent(e.id) : null);
+  form.querySelectorAll(".chip.oz").forEach((c) => (c.onclick = () => (form.elements.oz.value = c.dataset.oz)));
+}
+
+const OUTCOMES = [["own", "Fell asleep on his own"], ["helped", "Needed help (held or fed)"], ["stopped", "We stopped the attempt"]];
+
+// mode: start | wake | past | (edit when event given without mode)
+function sleepSheet({ event: e = null, mode = null, at = Date.now() } = {}) {
+  const title = { start: "Start sleep", wake: "Woke up", past: "Add a past sleep" }[mode] || "Edit sleep";
+  const L = e?.learning || {};
+  const learnOn = !!L.on;
+  const startT = e?.t ?? (mode === "past" ? at - 3600e3 : at);
+  const endT = mode === "wake" ? Date.now() : e?.end ?? (mode === "past" ? at : null);
+  const lastPlace = lastOf("sleep")?.place;
+  openSheet(`
+    <h2>${title}</h2>
+    <div class="field"><span class="lab">Where</span>${chipsHTML("place", PLACE_ORDER.map((p) => [p, PLACES[p].label]), e?.place || lastPlace || "nursery_crib")}</div>
+    <div class="row2"><div class="field"><label>Fell asleep</label><input type="datetime-local" name="t" value="${toInput(startT)}" required></div>
+      <div class="field" ${mode === "start" ? "hidden" : ""}><label>Woke up</label><input type="datetime-local" name="end" value="${endT ? toInput(endT) : ""}" ${mode === "wake" || mode === "past" ? "required" : ""}>
+      ${mode === "start" || mode === "wake" ? "" : `<div class="muted">Leave empty if he's still asleep.</div>`}</div></div>
+    <label class="toggle"><input type="checkbox" name="lon" ${learnOn ? "checked" : ""}> Sleep learning attempt (put down awake, timed check-ins)</label>
+    <div class="box" id="learn" ${learnOn ? "" : "hidden"}>
+      <div class="row2"><div class="field"><label>Check-ins</label><input type="number" name="checks" min="0" inputmode="numeric" value="${L.checks ?? ""}"></div>
+        <div class="field"><label>Minutes to fall asleep</label><input type="number" name="mts" min="0" inputmode="numeric" value="${L.minutesToSleep ?? ""}"></div></div>
+      <div class="field"><span class="lab">How it went</span>${chipsHTML("outcome", OUTCOMES, L.outcome || "")}</div>
+    </div>
+    <div class="field"><label>Note</label><input name="note" value="${esc(e?.note || "")}" placeholder="e.g. lots of active sleep, fussy after feed"></div>`,
+    async (f) => {
+      const data = {
+        kind: "sleep", place: f.place.value, t: fromInput(f.t.value), end: fromInput(f.end.value), note: f.note.value.trim(),
+        learning: f.lon.checked ? {
+          on: true, checks: f.checks.value === "" ? null : +f.checks.value,
+          minutesToSleep: f.mts.value === "" ? null : +f.mts.value, outcome: f.outcome.value || null,
+        } : { on: false },
+      };
+      if (data.end != null && data.end <= data.t) { alert("Wake-up time has to be after the fall-asleep time."); return false; }
+      if (Math.max(data.t, data.end ?? 0) > Date.now() + 5 * MIN) { alert("That time is in the future."); return false; }
+      if (data.end == null && openSleep() && openSleep().id !== e?.id) {
+        alert("Another sleep is still open. End that one first (Woke up or Moved him)."); return false;
+      }
+      if (e) await S.updateEvent(e.id, data); else await S.addEvent({ ...data, by: st.user.email });
+    },
+    e ? () => S.deleteEvent(e.id) : null);
+  form.elements.lon.onchange = () => ($("#learn").hidden = !form.elements.lon.checked);
+}
+
+function moveSheet(e) {
+  openSheet(`
+    <h2>Moved him</h2>
+    <p class="muted">Ends the sleep in ${esc(PLACES[e.place]?.short)} and starts a new one where he is now.</p>
+    <div class="field"><span class="lab">Now sleeping in</span>${chipsHTML("place", PLACE_ORDER.filter((p) => p !== e.place).map((p) => [p, PLACES[p].label]), "")}</div>
+    <div class="field"><label>When</label><input type="datetime-local" name="t" value="${toInput(Date.now())}" required></div>
+    <div class="field"><label>Why (optional)</label><input name="note" placeholder="e.g. woke crying at 50 min, transferred back"></div>
+    ${e.learning?.on ? `<div class="box"><div class="lab" style="font-weight:600">Sleep learning attempt</div>
+      <div class="row2"><div class="field"><label>Check-ins</label><input type="number" name="checks" min="0" inputmode="numeric" value="${e.learning.checks ?? ""}"></div>
+      <div class="field"><label>Minutes to fall asleep</label><input type="number" name="mts" min="0" inputmode="numeric" value="${e.learning.minutesToSleep ?? ""}"></div></div>
+      <div class="field"><span class="lab">How it went</span>${chipsHTML("outcome", OUTCOMES, e.learning.outcome || "")}</div></div>` : ""}`,
+    async (f) => {
+      if (!f.place.value) { alert("Pick where he is now."); return false; }
+      const t = fromInput(f.t.value);
+      if (t <= e.t) { alert("The move has to be after he fell asleep."); return false; }
+      if (t > Date.now() + 5 * MIN) { alert("That time is in the future."); return false; }
+      const patch = { end: t, note: [e.note, f.note.value.trim() && "moved: " + f.note.value.trim()].filter(Boolean).join(" · ") };
+      if (e.learning?.on) patch.learning = { on: true, checks: f.checks.value === "" ? null : +f.checks.value,
+        minutesToSleep: f.mts.value === "" ? null : +f.mts.value, outcome: f.outcome.value || null };
+      await S.updateEvent(e.id, patch);
+      await S.addEvent({ kind: "sleep", place: f.place.value, t, end: null, note: "", learning: { on: false }, by: st.user.email });
+    });
+}
+
+boot();
