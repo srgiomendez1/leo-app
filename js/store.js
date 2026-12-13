@@ -1,0 +1,204 @@
+// Data layer: Firebase (Auth + Firestore) when configured, otherwise a
+// localStorage demo so the app can be previewed before Firebase exists.
+import { firebaseConfig, DEMO } from "./config.js";
+
+const V = "10.14.1";
+const FAMILY = "leo";
+let fb = null; // loaded Firebase modules + instances
+
+export const isDemo = DEMO;
+
+// ---------- auth ----------
+export async function initAuth(onUser) {
+  if (DEMO) {
+    onUser({ email: "demo@example.com", displayName: "Demo" });
+    return;
+  }
+  const appMod = await import(`https://www.gstatic.com/firebasejs/${V}/firebase-app.js`);
+  const authMod = await import(`https://www.gstatic.com/firebasejs/${V}/firebase-auth.js`);
+  const fsMod = await import(`https://www.gstatic.com/firebasejs/${V}/firebase-firestore.js`);
+  const app = appMod.initializeApp(firebaseConfig);
+  const auth = authMod.getAuth(app);
+  const db = fsMod.initializeFirestore(app, {
+    localCache: fsMod.persistentLocalCache({ tabManager: fsMod.persistentMultipleTabManager() }),
+  });
+  fb = { ...authMod, ...fsMod, auth, db };
+
+  // Finish an email-link sign-in if we arrived from one.
+  if (authMod.isSignInWithEmailLink(auth, location.href)) {
+    let email = localStorage.getItem("leo.emailForSignIn");
+    if (!email) email = prompt("Confirm your email to finish signing in");
+    if (email) {
+      try {
+        await authMod.signInWithEmailLink(auth, email.trim(), location.href);
+        localStorage.removeItem("leo.emailForSignIn");
+      } catch (e) {
+        alert("That sign-in link didn't work (it may be old or already used). Please request a new one.");
+      }
+      history.replaceState(null, "", location.pathname);
+    }
+  }
+  authMod.onAuthStateChanged(auth, (u) => onUser(u ? { email: u.email, displayName: u.displayName } : null));
+}
+
+export async function signInGoogle() {
+  const p = new fb.GoogleAuthProvider();
+  p.setCustomParameters({ prompt: "select_account" });
+  try {
+    await fb.signInWithPopup(fb.auth, p);
+  } catch (e) {
+    // Popups are flaky on some phones; fall back to a full-page redirect.
+    if (String(e.code).includes("popup")) await fb.signInWithRedirect(fb.auth, p);
+    else throw e;
+  }
+}
+
+export async function sendEmailLink(email) {
+  const settings = { url: location.origin + location.pathname, handleCodeInApp: true };
+  await fb.sendSignInLinkToEmail(fb.auth, email, settings);
+  localStorage.setItem("leo.emailForSignIn", email);
+}
+
+export async function signOut() {
+  if (!DEMO) await fb.signOut(fb.auth);
+}
+
+// ---------- events (feeds + sleeps) ----------
+// feed:  { kind:"feed", t, oz, food, note, by }
+// sleep: { kind:"sleep", t (=start), end|null, place, note, learning:{on,checks,minutesToSleep,outcome}, by }
+const LS_EV = "leo.demo.events";
+const LS_PLAN = "leo.demo.plan";
+const demoSubs = new Set();
+const demoPlanSubs = new Set();
+
+function demoEvents() {
+  let raw = localStorage.getItem(LS_EV);
+  if (!raw) {
+    localStorage.setItem(LS_EV, JSON.stringify(sampleEvents()));
+    raw = localStorage.getItem(LS_EV);
+  }
+  return JSON.parse(raw);
+}
+function demoSave(list) {
+  localStorage.setItem(LS_EV, JSON.stringify(list));
+  demoSubs.forEach((s) => s.cb(list.filter((e) => e.t >= s.since).sort((a, b) => a.t - b.t)));
+}
+
+export function subscribeEvents(since, cb, onError) {
+  if (DEMO) {
+    const s = { since, cb };
+    demoSubs.add(s);
+    cb(demoEvents().filter((e) => e.t >= since).sort((a, b) => a.t - b.t));
+    return () => demoSubs.delete(s);
+  }
+  const q = fb.query(
+    fb.collection(fb.db, "families", FAMILY, "events"),
+    fb.where("t", ">=", since),
+    fb.orderBy("t")
+  );
+  return fb.onSnapshot(
+    q,
+    (snap) => cb(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
+    (err) => onError && onError(err)
+  );
+}
+
+const clean = (o) => JSON.parse(JSON.stringify(o)); // Firestore rejects undefined
+
+export async function addEvent(e) {
+  e = clean({ ...e, createdAt: Date.now() });
+  if (DEMO) {
+    const list = demoEvents();
+    list.push({ ...e, id: "d" + Math.random().toString(36).slice(2) });
+    return demoSave(list);
+  }
+  const ref = await fb.addDoc(fb.collection(fb.db, "families", FAMILY, "events"), e);
+  return ref.id;
+}
+
+export async function updateEvent(id, patch) {
+  patch = clean({ ...patch, updatedAt: Date.now() });
+  if (DEMO) return demoSave(demoEvents().map((e) => (e.id === id ? { ...e, ...patch } : e)));
+  await fb.updateDoc(fb.doc(fb.db, "families", FAMILY, "events", id), patch);
+}
+
+export async function deleteEvent(id) {
+  if (DEMO) return demoSave(demoEvents().filter((e) => e.id !== id));
+  await fb.deleteDoc(fb.doc(fb.db, "families", FAMILY, "events", id));
+}
+
+// ---------- plan (one editable document + saved history) ----------
+export function subscribePlan(cb, onError) {
+  if (DEMO) {
+    demoPlanSubs.add(cb);
+    const raw = localStorage.getItem(LS_PLAN);
+    cb(raw ? JSON.parse(raw) : null);
+    return () => demoPlanSubs.delete(cb);
+  }
+  return fb.onSnapshot(
+    fb.doc(fb.db, "families", FAMILY, "plan", "current"),
+    (d) => cb(d.exists() ? d.data() : null),
+    (err) => onError && onError(err)
+  );
+}
+
+export async function savePlan(plan) {
+  plan = clean({ ...plan, updatedAt: Date.now() });
+  if (DEMO) {
+    localStorage.setItem(LS_PLAN, JSON.stringify(plan));
+    demoPlanSubs.forEach((cb) => cb(plan));
+    return;
+  }
+  await fb.setDoc(fb.doc(fb.db, "families", FAMILY, "plan", "current"), plan);
+  await fb.addDoc(fb.collection(fb.db, "families", FAMILY, "planHistory"), plan);
+}
+
+export function resetDemo() {
+  localStorage.removeItem(LS_EV);
+  localStorage.removeItem(LS_PLAN);
+  location.reload();
+}
+
+// ---------- demo sample data (two weeks, loosely realistic) ----------
+function sampleEvents() {
+  const out = [];
+  const day0 = new Date();
+  day0.setHours(0, 0, 0, 0);
+  const H = 3600e3, M = 60e3;
+  let n = 0;
+  const id = () => "s" + n++;
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  for (let d = 13; d >= 0; d--) {
+    const base = day0.getTime() - d * 24 * H;
+    const progress = (13 - d) / 13; // independent sleep slowly improves
+    for (const h of [7, 10, 13, 16, 19, 23]) {
+      const t = base + h * H + rnd(-20, 20) * M;
+      if (t > Date.now()) continue;
+      out.push({ id: id(), kind: "feed", t, oz: [5, 5.5, 6, 6.5][Math.floor(rnd(0, 4))], food: "formula", by: "demo" });
+    }
+    if (base + 13 * H < Date.now())
+      out.push({ id: id(), kind: "feed", t: base + 12.5 * H, oz: 2, food: "solids", note: "Cerebelly", by: "demo" });
+    const naps = [
+      [8.75, rnd(40, 70), Math.random() < 0.5 + progress * 0.3 ? "nursery_crib" : "nursery_on"],
+      [12, rnd(50, 90), Math.random() < 0.4 + progress * 0.3 ? "parents_bassinet" : "parents_on"],
+      [15.5, rnd(30, 50), "nursery_on"],
+    ];
+    for (const [h, mins, place] of naps) {
+      const t = base + h * H;
+      if (t + mins * M > Date.now()) continue;
+      out.push({ id: id(), kind: "sleep", t, end: t + mins * M, place, by: "demo" });
+    }
+    // night: independent stretch, then on a parent
+    const nt = base + 19.5 * H;
+    const indep = rnd(50, 75) + progress * 40;
+    if (nt + indep * M < Date.now()) {
+      out.push({
+        id: id(), kind: "sleep", t: nt, end: nt + indep * M, place: "nursery_crib", by: "demo",
+        learning: d < 5 ? { on: true, checks: Math.round(rnd(1, 4)), minutesToSleep: Math.round(rnd(10, 30)), outcome: "slept" } : undefined,
+      });
+      const t2 = nt + indep * M + 10 * M;
+      out.push({ id: id(), kind: "sleep", t: t2, end: t2 + rnd(5, 7) * H, place: "parents_on", by: "demo" });
+    }
+  }
+  return out;
+}

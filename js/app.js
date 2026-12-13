@@ -1,0 +1,506 @@
+import * as S from "./store.js";
+import {
+  PLACES, PLACE_ORDER, FOODS, FOOD_ORDER, MIN, startOfDay, addDays, dayKey,
+  fmtDur, fmtTime, fmtDay, fmtOz, sleepEnd, independentStretches, dailySummary, avg,
+} from "./stats.js";
+import { DEFAULT_PLAN } from "./plan-default.js";
+
+const $ = (s, r = document) => r.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+const st = {
+  user: null, events: [], plan: null, view: "today", since: 0, unsub: null, unsubPlan: null,
+  histDay: startOfDay(Date.now()), range: 7, editingPlan: false, charts: [],
+};
+
+// ---------------- boot / auth ----------------
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+if (S.isDemo) {
+  $("#demo-banner").hidden = false;
+  $("#demo-reset").onclick = () => confirm("Reset the demo data?") && S.resetDemo();
+}
+
+// Started at the end of this file, once every helper below is defined.
+const boot = () => S.initAuth((u) => {
+  st.user = u;
+  $("#signin").hidden = !!u;
+  $("#denied").hidden = true;
+  $("#app").hidden = !u;
+  if (!u) { stopSubs(); return; }
+  $("#who").textContent = nameOf(u.email, u.displayName);
+  startSubs(startOfDay(addDays(Date.now(), -34)));
+});
+
+$("#btn-google").onclick = async () => {
+  try { await S.signInGoogle(); } catch (e) { $("#signin-msg").textContent = "Google sign-in didn't finish: " + (e.message || e); }
+};
+$("#email-form").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const email = $("#email-in").value.trim().toLowerCase();
+  if (S.isDemo) { $("#signin-msg").textContent = "Demo mode: no email is sent."; return; }
+  try {
+    await S.sendEmailLink(email);
+    $("#signin-msg").textContent = `Link sent to ${email}. Open it on this same phone or computer. Check spam if it doesn't arrive in a minute.`;
+  } catch (e) { $("#signin-msg").textContent = "Couldn't send the link: " + (e.message || e); }
+};
+$("#btn-signout").onclick = () => S.signOut();
+$("#btn-denied-out").onclick = () => S.signOut();
+
+function nameOf(email, displayName) {
+  if (!email) return "";
+  if (displayName) return displayName.split(" ")[0];
+  // No emails are kept in the site's code: derive a first name from the address.
+  const n = email.split("@")[0].split(/[._-]/)[0].replace(/\d+/g, "");
+  return n ? n[0].toUpperCase() + n.slice(1) : email;
+}
+
+function onDataError(err) {
+  if (String(err.code).includes("permission-denied")) {
+    $("#app").hidden = true;
+    $("#denied").hidden = false;
+    $("#denied-email").textContent = st.user?.email || "";
+  } else console.error(err);
+}
+
+function stopSubs() {
+  st.unsub && st.unsub();
+  st.unsubPlan && st.unsubPlan();
+  st.unsub = st.unsubPlan = null;
+}
+function startSubs(since) {
+  st.unsub && st.unsub();
+  st.since = since;
+  st.unsub = S.subscribeEvents(since, (list) => { st.events = list; render(); }, onDataError);
+  if (!st.unsubPlan) st.unsubPlan = S.subscribePlan((p) => { st.plan = p || DEFAULT_PLAN; render(); }, onDataError);
+}
+
+// ---------------- navigation ----------------
+document.querySelectorAll(".tabs button").forEach((b) => {
+  b.onclick = () => {
+    st.view = b.dataset.view;
+    document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("on", x === b));
+    ["today", "plan", "trends", "history"].forEach((v) => ($("#view-" + v).hidden = v !== st.view));
+    scrollTo(0, 0);
+    render();
+  };
+});
+setInterval(() => st.view === "today" && !$("#sheet").open && render(), 60e3);
+
+function render() {
+  if (!st.user || !st.plan) return;
+  ({ today: renderToday, plan: renderPlan, trends: renderTrends, history: renderHistory })[st.view]();
+}
+
+// ---------------- shared bits ----------------
+const openSleep = () => [...st.events].reverse().find((e) => e.kind === "sleep" && e.end == null);
+const lastOf = (kind) => [...st.events].reverse().find((e) => e.kind === kind && (kind !== "sleep" || e.end != null));
+const toInput = (t) => {
+  const d = new Date(t - new Date(t).getTimezoneOffset() * MIN);
+  return d.toISOString().slice(0, 16);
+};
+const fromInput = (s) => (s ? new Date(s).getTime() : null);
+
+function evIcon(e) {
+  if (e.kind === "feed") return { formula: "🍼", breast: "🤱", solids: "🥣", other: "🍽️" }[e.food] || "🍼";
+  return PLACES[e.place]?.indep ? "🛏️" : "🤗";
+}
+function evLine(e) {
+  if (e.kind === "feed") {
+    const what = FOODS[e.food]?.label || "Feed";
+    return { main: `${e.oz ? fmtOz(e.oz) + " oz " : ""}${what}`, sub: e.note || "" };
+  }
+  const dur = fmtDur((sleepEnd(e) - e.t) / MIN);
+  const l = e.learning?.on
+    ? ` · sleep learning: ${e.learning.checks ?? 0} check-ins, ${e.learning.minutesToSleep ?? "?"} min to sleep`
+    : "";
+  return {
+    main: `${e.end == null ? "Sleeping" : "Slept"} ${dur} · ${PLACES[e.place]?.short || e.place}`,
+    sub: (e.note || "") + l,
+  };
+}
+function listHTML(evs) {
+  if (!evs.length) return `<p class="muted">Nothing logged yet.</p>`;
+  return `<ul class="list">${evs.map((e) => {
+    const l = evLine(e);
+    const t = e.kind === "sleep" ? `${fmtTime(e.t)}–${e.end ? fmtTime(e.end) : "now"}` : fmtTime(e.t);
+    return `<li data-id="${e.id}"><div class="ic">${evIcon(e)}</div><div class="main"><div>${esc(l.main)}</div>
+      <div class="sub">${esc(l.sub)}${e.by ? ` · ${esc(nameOf(e.by))}` : ""}</div></div><div class="t">${t}</div></li>`;
+  }).join("")}</ul>`;
+}
+function wireList(root) {
+  root.querySelectorAll(".list li[data-id]").forEach((li) => {
+    li.onclick = () => {
+      const e = st.events.find((x) => x.id === li.dataset.id);
+      if (e) e.kind === "feed" ? feedSheet(e) : sleepSheet({ event: e });
+    };
+  });
+}
+
+// A horizontal bar for [a, b): sleep blocks colored by place, feed ticks.
+function stripHTML(a, b, withAxis = true) {
+  const span = b - a, now = Date.now();
+  const pct = (t) => ((Math.min(Math.max(t, a), b) - a) / span) * 100;
+  let html = `<div class="strip">`;
+  for (const e of st.events) {
+    if (e.kind === "sleep" && sleepEnd(e) > a && e.t < b) {
+      const l = pct(e.t), w = pct(sleepEnd(e)) - l;
+      html += `<div class="blk" style="left:${l}%;width:${Math.max(w, 0.4)}%;background:${PLACES[e.place]?.color || "#999"}"></div>`;
+    }
+  }
+  for (const e of st.events) if (e.kind === "feed" && e.t >= a && e.t < b) html += `<div class="feed" style="left:${pct(e.t)}%"></div>`;
+  if (now > a && now < b) html += `<div class="now" style="left:${pct(now)}%"></div>`;
+  html += `</div>`;
+  if (withAxis) {
+    const ticks = [0, 0.25, 0.5, 0.75, 1].map((f) => fmtTime(a + f * span).replace(":00", ""));
+    html += `<div class="strip-axis">${ticks.map((t) => `<span>${t}</span>`).join("")}</div>`;
+  }
+  return html;
+}
+const legendHTML = () => `<div class="legend">${PLACE_ORDER.map((p) => `<span><i style="background:${PLACES[p].color}"></i>${PLACES[p].short}</span>`).join("")}
+  <span><i style="background:#24313a;width:3px"></i>Feed</span></div>`;
+
+// ---------------- TODAY ----------------
+function renderToday() {
+  const root = $("#view-today"), now = Date.now();
+  const open = openSleep();
+  const lastFeed = lastOf("feed");
+  let status;
+  if (open) {
+    const mins = (now - open.t) / MIN;
+    status = `<div class="card"><div class="status"><div class="big-emoji">${PLACES[open.place]?.indep ? "😴" : "🤗"}</div><div>
+      <div class="what">Sleeping ${fmtDur(mins)}</div>
+      <div class="muted">Since ${fmtTime(open.t)} · ${esc(PLACES[open.place]?.label)}${open.learning?.on ? " · sleep learning" : ""}</div></div></div>
+      <div class="status-actions"><button class="btn teal big" id="b-wake">Woke up</button><button class="btn big" id="b-move">Moved him</button></div></div>`;
+  } else {
+    const lastSleep = lastOf("sleep");
+    status = `<div class="card"><div class="status"><div class="big-emoji">👶</div><div>
+      <div class="what">${lastSleep ? `Awake ${fmtDur((now - lastSleep.end) / MIN)}` : "Awake"}</div>
+      <div class="muted">${lastFeed ? `Last feed ${fmtDur((now - lastFeed.t) / MIN)} ago (${fmtTime(lastFeed.t)}${lastFeed.oz ? ", " + fmtOz(lastFeed.oz) + " oz" : ""})` : "No feeds logged yet"}</div></div></div></div>`;
+  }
+  const [r] = dailySummary(st.events, startOfDay(now), 1);
+  const next = nextPlanItem();
+  const todays = st.events.filter((e) => e.t >= startOfDay(now) || (e.kind === "sleep" && sleepEnd(e) > startOfDay(now))).reverse();
+
+  root.innerHTML = `
+    ${status}
+    <div class="actions">
+      <button class="btn primary" id="b-feed">🍼 Log feed</button>
+      ${open ? `<button class="btn" id="b-past">➕ Past sleep</button>` : `<button class="btn teal" id="b-sleep">😴 Start sleep</button>`}
+      ${open ? "" : `<button class="btn wide" id="b-past">➕ Add a past sleep</button>`}
+    </div>
+    <div class="tiles">
+      <div class="tile"><div class="num">${fmtOz(r.oz)}</div><div class="lbl">oz today (${r.feeds} feeds)</div></div>
+      <div class="tile"><div class="num">${fmtDur(r.sleepMin)}</div><div class="lbl">sleep today</div></div>
+      <div class="tile"><div class="num">${r.longestIndep ? fmtDur(r.longestIndep) : "–"}</div><div class="lbl">longest on his own</div></div>
+    </div>
+    ${next ? `<div class="card next"><h3>Next on the plan · ${next.when}</h3><div class="what" style="font-weight:700">${esc(next.item.what)}</div>
+      ${next.item.details ? `<div class="muted">${esc(next.item.details)}</div>` : ""}
+      ${reminderHTML()}</div>` : ""}
+    <div class="card"><h3>Last 24 hours</h3>${stripHTML(now - 864e5, now)}${legendHTML()}</div>
+    <div class="card"><h3>Today</h3>${listHTML(todays)}</div>`;
+
+  $("#b-feed").onclick = () => feedSheet();
+  $("#b-sleep") && ($("#b-sleep").onclick = () => sleepSheet({ mode: "start" }));
+  root.querySelectorAll("#b-past").forEach((b) => (b.onclick = () => sleepSheet({ mode: "past" })));
+  $("#b-wake") && ($("#b-wake").onclick = () => sleepSheet({ event: open, mode: "wake" }));
+  $("#b-move") && ($("#b-move").onclick = () => moveSheet(open));
+  wireList(root);
+}
+
+function reminderHTML() {
+  const p = st.plan;
+  if (!p?.dos?.length && !p?.donts?.length) return "";
+  return `<details style="margin-top:.6rem"><summary class="muted">Do and don't</summary><div class="dodont" style="margin-top:.5rem">
+    <div class="do"><h3>Do</h3><ul>${(p.dos || []).map((d) => `<li>${esc(d)}</li>`).join("")}</ul></div>
+    <div class="dont"><h3>Don't</h3><ul>${(p.donts || []).map((d) => `<li>${esc(d)}</li>`).join("")}</ul></div></div></details>`;
+}
+
+// ---------------- PLAN ----------------
+const hhmm = () => { const d = new Date(); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
+const fmtHHMM = (s) => { if (!s) return ""; const [h, m] = s.split(":").map(Number); const d = new Date(); d.setHours(h, m, 0, 0); return fmtTime(d); };
+const sortedItems = () => [...(st.plan.items || [])].sort((a, b) => (a.time || "").localeCompare(b.time || ""));
+
+function nextPlanItem() {
+  const items = sortedItems().filter((i) => i.time);
+  if (!items.length) return null;
+  const now = hhmm();
+  const n = items.find((i) => i.time > now);
+  return n ? { item: n, when: fmtHHMM(n.time) } : { item: items[0], when: "tomorrow " + fmtHHMM(items[0].time) };
+}
+
+function renderPlan() {
+  const root = $("#view-plan");
+  if (st.editingPlan) return renderPlanEdit(root);
+  const p = st.plan, items = sortedItems(), now = hhmm();
+  let currentIdx = -1;
+  items.forEach((it, i) => { if (it.time && it.time <= now) currentIdx = i; });
+  const kindLbl = { feed: "feed", nap: "nap", bed: "bedtime", night: "night", other: "" };
+  root.innerHTML = `
+    <div class="card"><div class="plan-head"><div><h2>${esc(p.title || "Leo's day")}</h2>
+      <div class="muted">${p.effective ? "Starting " + esc(p.effective) + " · " : ""}${p.updatedAt ? "updated " + fmtDay(p.updatedAt) + (p.updatedBy ? " by " + esc(nameOf(p.updatedBy)) : "") : "starter plan"}</div></div>
+      <div class="no-print" style="display:flex;gap:.4rem"><button class="btn small" id="p-edit">Edit</button><button class="btn small primary" id="p-print">Print</button></div></div>
+      <table class="plan-table">${items.map((it, i) => `<tr class="${i < currentIdx ? "past" : i === currentIdx ? "current" : ""}">
+        <td class="time">${esc(fmtHHMM(it.time))}</td>
+        <td><span class="what">${esc(it.what)}</span>${kindLbl[it.kind] ? `<span class="kind">${kindLbl[it.kind]}</span>` : ""}
+        ${it.details ? `<div class="muted">${esc(it.details)}</div>` : ""}</td></tr>`).join("")}</table></div>
+    <div class="card dodont"><div class="do"><h3>Do</h3><ul>${(p.dos || []).map((d) => `<li>${esc(d)}</li>`).join("")}</ul></div>
+      <div class="dont"><h3>Don't</h3><ul>${(p.donts || []).map((d) => `<li>${esc(d)}</li>`).join("")}</ul></div></div>
+    ${p.notes ? `<div class="card"><h3>Notes</h3><div style="white-space:pre-wrap">${esc(p.notes)}</div></div>` : ""}
+    <div class="hand-log"><h2>Leo's log · date: ____________</h2>
+      <table><tr><th style="width:14%">Time</th><th style="width:22%">Feed (oz, type)</th><th style="width:22%">Sleep (start–end)</th><th style="width:18%">Where</th><th>Notes</th></tr>
+      ${"<tr><td></td><td></td><td></td><td></td><td></td></tr>".repeat(18)}</table>
+      <p style="font-size:9pt">Where: crib · bassinet (parents' room) · nursery crib · on a parent (parents' room) · on a parent (nursery)</p></div>`;
+  $("#p-edit").onclick = () => { st.editingPlan = true; render(); };
+  $("#p-print").onclick = () => window.print();
+}
+
+function renderPlanEdit(root) {
+  const p = st.plan;
+  const kinds = [["feed", "Feed"], ["nap", "Nap"], ["bed", "Bedtime"], ["night", "Night"], ["other", "Other"]];
+  const rowHTML = (it = {}) => `<div class="edit-row">
+      <div class="stack"><input type="time" name="time" value="${esc(it.time || "")}">
+        <select name="kind">${kinds.map(([k, l]) => `<option value="${k}" ${it.kind === k ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+      <div class="stack"><input name="what" placeholder="What" value="${esc(it.what || "")}"><input name="details" placeholder="Details (optional)" value="${esc(it.details || "")}"></div>
+      <button type="button" class="btn small del" title="Remove">✕</button></div>`;
+  root.innerHTML = `<form id="plan-form">
+    <div class="card"><h2>Edit plan</h2>
+      <div class="row2"><div class="field"><label>Title</label><input name="title" value="${esc(p.title || "")}"></div>
+      <div class="field"><label>Starting on</label><input name="effective" value="${esc(p.effective || "")}" placeholder="e.g. Dec 23"></div></div></div>
+    <div class="card"><h3>Schedule</h3><div id="rows">${sortedItems().map(rowHTML).join("")}</div>
+      <button type="button" class="btn small" id="add-row">+ Add a step</button></div>
+    <div class="card"><div class="field"><label>Do (one per line)</label><textarea name="dos" rows="5">${esc((p.dos || []).join("\n"))}</textarea></div>
+      <div class="field"><label>Don't (one per line)</label><textarea name="donts" rows="5">${esc((p.donts || []).join("\n"))}</textarea></div>
+      <div class="field"><label>Notes</label><textarea name="notes" rows="4">${esc(p.notes || "")}</textarea></div></div>
+    <div class="sheet-actions"><button type="button" class="btn" id="cancel">Cancel</button><button class="btn primary">Save plan</button></div></form>`;
+  const rows = $("#rows", root);
+  const wireDel = () => rows.querySelectorAll(".del").forEach((b) => (b.onclick = () => b.closest(".edit-row").remove()));
+  wireDel();
+  $("#add-row", root).onclick = () => { rows.insertAdjacentHTML("beforeend", rowHTML()); wireDel(); };
+  $("#cancel", root).onclick = () => { st.editingPlan = false; render(); };
+  $("#plan-form", root).onsubmit = async (ev) => {
+    ev.preventDefault();
+    const f = ev.target.elements;
+    const items = [...rows.querySelectorAll(".edit-row")].map((r) => ({
+      time: $("[name=time]", r).value, kind: $("[name=kind]", r).value,
+      what: $("[name=what]", r).value.trim(), details: $("[name=details]", r).value.trim(),
+    })).filter((i) => i.what);
+    const lines = (s) => s.split("\n").map((x) => x.trim()).filter(Boolean);
+    await S.savePlan({
+      title: f.title.value.trim(), effective: f.effective.value.trim(), items,
+      dos: lines(f.dos.value), donts: lines(f.donts.value), notes: f.notes.value.trim(), updatedBy: st.user.email,
+    });
+    st.editingPlan = false;
+    render();
+  };
+}
+
+// ---------------- TRENDS ----------------
+function renderTrends() {
+  const root = $("#view-trends"), n = st.range, today = startOfDay(Date.now());
+  const from = addDays(today, -(n - 1));
+  const rows = dailySummary(st.events, from, n);
+  const done = rows.slice(0, -1).filter((r) => r.feeds || r.sleepMin); // full days with data
+  const best = rows.reduce((b, r) => (r.longestIndep > (b?.longestIndep || 0) ? r : b), null);
+  const attempts = rows.flatMap((r) => r.attempts);
+  root.innerHTML = `
+    <div class="range">${[7, 14, 30].map((d) => `<button class="chip ${d === n ? "on" : ""}" data-r="${d}">${d} days</button>`).join("")}</div>
+    <div class="tiles four">
+      <div class="tile"><div class="num">${fmtOz(avg(done.map((r) => r.oz)))}</div><div class="lbl">avg oz a day</div></div>
+      <div class="tile"><div class="num">${fmtDur(avg(done.map((r) => r.sleepMin)))}</div><div class="lbl">avg sleep a day</div></div>
+      <div class="tile"><div class="num">${fmtDur(avg(done.map((r) => r.longestIndep)))}</div><div class="lbl">avg longest on his own</div></div>
+      <div class="tile"><div class="num">${best ? fmtDur(best.longestIndep) : "–"}</div><div class="lbl">best on his own${best ? " (" + fmtDay(best.day) + ")" : ""}</div></div>
+    </div>
+    <div class="card"><h3>Longest stretch on his own (minutes)</h3><div class="chart-box"><canvas id="c-indep"></canvas></div>
+      <p class="muted">Crib, bassinet or nursery crib, back to back moves counted as one stretch.</p></div>
+    <div class="card"><h3>Sleep by place (hours a day)</h3><div class="chart-box"><canvas id="c-sleep"></canvas></div></div>
+    <div class="card"><h3>Ounces a day by type</h3><div class="chart-box"><canvas id="c-oz"></canvas></div></div>
+    <div class="card"><h3>Sleep learning attempts</h3>${attempts.length
+      ? `<div class="chart-box"><canvas id="c-learn"></canvas></div>`
+      : `<p class="muted">None logged yet. Turn on "Sleep learning attempt" when you put him down.</p>`}</div>
+    <div class="card"><h3>Sleep map</h3><div class="heat">${[...rows].reverse().map((r) =>
+      `<div>${fmtDay(r.day).replace(/,.*$/, "")}<br><span class="muted">${new Date(r.day).getMonth() + 1}/${new Date(r.day).getDate()}</span></div>${stripHTML(r.day, addDays(r.day, 1), false)}`).join("")}</div>
+      <div class="strip-axis" style="margin-left:4.6rem"><span>12a</span><span>6a</span><span>12p</span><span>6p</span><span>12a</span></div>${legendHTML()}</div>`;
+  root.querySelectorAll("[data-r]").forEach((b) => (b.onclick = () => { st.range = +b.dataset.r; render(); }));
+  drawCharts(rows, attempts);
+}
+
+function drawCharts(rows, attempts) {
+  if (!window.Chart) { setTimeout(() => st.view === "trends" && render(), 300); return; }
+  st.charts.forEach((c) => c.destroy());
+  st.charts = [];
+  const labels = rows.map((r) => `${new Date(r.day).getMonth() + 1}/${new Date(r.day).getDate()}`);
+  const base = { responsive: true, maintainAspectRatio: false, plugins: { legend: { labels: { boxWidth: 12, font: { size: 11 } } } } };
+  const stacked = { ...base, scales: { x: { stacked: true, grid: { display: false } }, y: { stacked: true, beginAtZero: true } } };
+  st.charts.push(new Chart($("#c-indep"), {
+    type: "line",
+    data: { labels, datasets: [{ label: "minutes", data: rows.map((r) => Math.round(r.longestIndep)), borderColor: "#1f6f8b", backgroundColor: "rgba(31,111,139,.15)", fill: true, tension: .3 }] },
+    options: { ...base, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true } } },
+  }));
+  st.charts.push(new Chart($("#c-sleep"), {
+    type: "bar",
+    data: { labels, datasets: PLACE_ORDER.map((p) => ({ label: PLACES[p].short, data: rows.map((r) => +(r.sleepBy[p] / 60).toFixed(2)), backgroundColor: PLACES[p].color })) },
+    options: stacked,
+  }));
+  st.charts.push(new Chart($("#c-oz"), {
+    type: "bar",
+    data: { labels, datasets: FOOD_ORDER.map((f) => ({ label: FOODS[f].label, data: rows.map((r) => +r.ozBy[f].toFixed(1)), backgroundColor: FOODS[f].color })) },
+    options: stacked,
+  }));
+  if (attempts.length) {
+    st.charts.push(new Chart($("#c-learn"), {
+      type: "bar",
+      data: {
+        labels: attempts.map((e) => `${new Date(e.t).getMonth() + 1}/${new Date(e.t).getDate()} ${fmtTime(e.t)}`),
+        datasets: [
+          { label: "Minutes to fall asleep", data: attempts.map((e) => e.learning.minutesToSleep ?? null), backgroundColor: "#5fbfae" },
+          { label: "Check-ins", data: attempts.map((e) => e.learning.checks ?? null), backgroundColor: "#f0a35e" },
+          { label: "Then slept (min)", data: attempts.map((e) => e.end ? Math.round((e.end - e.t) / MIN) : null), backgroundColor: "#1f6f8b" },
+        ],
+      },
+      options: { ...base, scales: { x: { grid: { display: false } }, y: { beginAtZero: true } } },
+    }));
+  }
+}
+
+// ---------------- HISTORY ----------------
+function renderHistory() {
+  const root = $("#view-history"), a = st.histDay, b = addDays(a, 1);
+  if (a < st.since) startSubs(addDays(a, -7));
+  const [r] = dailySummary(st.events, a, 1);
+  const evs = st.events.filter((e) => (e.t >= a && e.t < b) || (e.kind === "sleep" && e.t < a && sleepEnd(e) > a)).reverse();
+  root.innerHTML = `
+    <div class="daynav"><button class="btn small" id="h-prev">‹ Prev</button>
+      <input type="date" id="h-date" value="${dayKey(a)}" style="width:auto">
+      <button class="btn small" id="h-next" ${b > Date.now() ? "disabled" : ""}>Next ›</button></div>
+    <div class="tiles">
+      <div class="tile"><div class="num">${fmtOz(r.oz)}</div><div class="lbl">oz (${r.feeds} feeds)</div></div>
+      <div class="tile"><div class="num">${fmtDur(r.sleepMin)}</div><div class="lbl">sleep</div></div>
+      <div class="tile"><div class="num">${r.longestIndep ? fmtDur(r.longestIndep) : "–"}</div><div class="lbl">longest on his own</div></div>
+    </div>
+    <div class="card"><h3>${fmtDay(a)}</h3>${stripHTML(a, b)}${legendHTML()}</div>
+    <div class="card">${listHTML(evs)}</div>
+    <div class="actions"><button class="btn" id="h-feed">➕ Add feed</button><button class="btn" id="h-sleep">➕ Add sleep</button></div>`;
+  $("#h-prev").onclick = () => { st.histDay = addDays(a, -1); render(); };
+  $("#h-next").onclick = () => { st.histDay = addDays(a, 1); render(); };
+  $("#h-date").onchange = (e) => { if (e.target.value) { st.histDay = startOfDay(new Date(e.target.value + "T12:00").getTime()); render(); } };
+  const defaultT = Math.min(Date.now(), a + 12 * 3600e3);
+  $("#h-feed").onclick = () => feedSheet(null, defaultT);
+  $("#h-sleep").onclick = () => sleepSheet({ mode: "past", at: defaultT });
+  wireList(root);
+}
+
+// ---------------- sheets (bottom dialogs) ----------------
+const dlg = $("#sheet"), form = $("#sheet-form");
+function chipsHTML(name, options, value) {
+  return `<div class="chips" data-name="${name}">${options.map(([v, l]) => `<button type="button" class="chip ${v === value ? "on" : ""}" data-val="${v}">${esc(l)}</button>`).join("")}</div>
+    <input type="hidden" name="${name}" value="${esc(value ?? "")}">`;
+}
+form.addEventListener("click", (ev) => {
+  const c = ev.target.closest(".chip");
+  if (!c || !c.parentElement.dataset.name) return;
+  const g = c.parentElement;
+  g.querySelectorAll(".chip").forEach((x) => x.classList.toggle("on", x === c));
+  form.elements[g.dataset.name].value = c.dataset.val;
+  form.dispatchEvent(new CustomEvent("chip", { detail: { name: g.dataset.name, val: c.dataset.val } }));
+});
+function openSheet(html, onSave, onDelete) {
+  form.innerHTML = html + `<div class="sheet-actions">${onDelete ? `<button type="button" class="btn warn" id="s-del">Delete</button>` : ""}
+    <span class="spacer"></span><button type="button" class="btn" id="s-cancel">Cancel</button><button class="btn primary" id="s-save">Save</button></div>`;
+  $("#s-cancel").onclick = () => dlg.close();
+  if (onDelete) $("#s-del").onclick = async () => { if (confirm("Delete this entry?")) { await onDelete(); dlg.close(); } };
+  form.onsubmit = async (ev) => {
+    ev.preventDefault();
+    $("#s-save").disabled = true;
+    try { if ((await onSave(form.elements)) !== false) dlg.close(); }
+    catch (e) { alert("Couldn't save: " + (e.message || e)); }
+    finally { const b = $("#s-save"); if (b) b.disabled = false; }
+  };
+  dlg.showModal();
+}
+
+function feedSheet(e = null, at = Date.now()) {
+  const lastFeed = lastOf("feed");
+  const food = e?.food || (lastFeed?.food === "solids" ? "formula" : lastFeed?.food) || "formula";
+  openSheet(`
+    <h2>${e ? "Edit feed" : "Log a feed"}</h2>
+    <div class="field"><label>When</label><input type="datetime-local" name="t" value="${toInput(e?.t ?? at)}" required></div>
+    <div class="field"><span class="lab">Type</span>${chipsHTML("food", FOOD_ORDER.map((f) => [f, FOODS[f].label]), food)}</div>
+    <div class="field"><label>Ounces</label>
+      <div class="chips" style="margin-bottom:.4rem">${[1, 2, 3, 4, 5, 6, 7, 8].map((o) => `<button type="button" class="chip oz" data-oz="${o}">${o}</button>`).join("")}</div>
+      <input type="number" name="oz" inputmode="decimal" step="0.25" min="0" max="16" value="${e?.oz ?? ""}" placeholder="e.g. 5.5"></div>
+    <div class="field"><label>Note</label><input name="note" value="${esc(e?.note || "")}" placeholder="e.g. Nutramigen, Cerebelly carrot, spit up"></div>`,
+    async (f) => {
+      const data = { kind: "feed", t: fromInput(f.t.value), food: f.food.value || "formula", oz: f.oz.value === "" ? null : +f.oz.value, note: f.note.value.trim() };
+      if (e) await S.updateEvent(e.id, data); else await S.addEvent({ ...data, by: st.user.email });
+    },
+    e ? () => S.deleteEvent(e.id) : null);
+  form.querySelectorAll(".chip.oz").forEach((c) => (c.onclick = () => (form.elements.oz.value = c.dataset.oz)));
+}
+
+const OUTCOMES = [["own", "Fell asleep on his own"], ["helped", "Needed help (held or fed)"], ["stopped", "We stopped the attempt"]];
+
+// mode: start | wake | past | (edit when event given without mode)
+function sleepSheet({ event: e = null, mode = null, at = Date.now() } = {}) {
+  const title = { start: "Start sleep", wake: "Woke up", past: "Add a past sleep" }[mode] || "Edit sleep";
+  const L = e?.learning || {};
+  const learnOn = !!L.on;
+  const startT = e?.t ?? (mode === "past" ? at - 3600e3 : at);
+  const endT = mode === "wake" ? Date.now() : e?.end ?? (mode === "past" ? at : null);
+  const lastPlace = lastOf("sleep")?.place;
+  openSheet(`
+    <h2>${title}</h2>
+    <div class="field"><span class="lab">Where</span>${chipsHTML("place", PLACE_ORDER.map((p) => [p, PLACES[p].label]), e?.place || lastPlace || "nursery_crib")}</div>
+    <div class="row2"><div class="field"><label>Fell asleep</label><input type="datetime-local" name="t" value="${toInput(startT)}" required></div>
+      <div class="field" ${mode === "start" ? "hidden" : ""}><label>Woke up</label><input type="datetime-local" name="end" value="${endT ? toInput(endT) : ""}" ${mode === "wake" || mode === "past" ? "required" : ""}>
+      ${mode === "start" || mode === "wake" ? "" : `<div class="muted">Leave empty if he's still asleep.</div>`}</div></div>
+    <label class="toggle"><input type="checkbox" name="lon" ${learnOn ? "checked" : ""}> Sleep learning attempt (put down awake, timed check-ins)</label>
+    <div class="box" id="learn" ${learnOn ? "" : "hidden"}>
+      <div class="row2"><div class="field"><label>Check-ins</label><input type="number" name="checks" min="0" inputmode="numeric" value="${L.checks ?? ""}"></div>
+        <div class="field"><label>Minutes to fall asleep</label><input type="number" name="mts" min="0" inputmode="numeric" value="${L.minutesToSleep ?? ""}"></div></div>
+      <div class="field"><span class="lab">How it went</span>${chipsHTML("outcome", OUTCOMES, L.outcome || "")}</div>
+    </div>
+    <div class="field"><label>Note</label><input name="note" value="${esc(e?.note || "")}" placeholder="e.g. lots of active sleep, fussy after feed"></div>`,
+    async (f) => {
+      const data = {
+        kind: "sleep", place: f.place.value, t: fromInput(f.t.value), end: fromInput(f.end.value), note: f.note.value.trim(),
+        learning: f.lon.checked ? {
+          on: true, checks: f.checks.value === "" ? null : +f.checks.value,
+          minutesToSleep: f.mts.value === "" ? null : +f.mts.value, outcome: f.outcome.value || null,
+        } : { on: false },
+      };
+      if (data.end != null && data.end <= data.t) { alert("Wake-up time has to be after the fall-asleep time."); return false; }
+      if (Math.max(data.t, data.end ?? 0) > Date.now() + 5 * MIN) { alert("That time is in the future."); return false; }
+      if (data.end == null && openSleep() && openSleep().id !== e?.id) {
+        alert("Another sleep is still open. End that one first (Woke up or Moved him)."); return false;
+      }
+      if (e) await S.updateEvent(e.id, data); else await S.addEvent({ ...data, by: st.user.email });
+    },
+    e ? () => S.deleteEvent(e.id) : null);
+  form.elements.lon.onchange = () => ($("#learn").hidden = !form.elements.lon.checked);
+}
+
+function moveSheet(e) {
+  openSheet(`
+    <h2>Moved him</h2>
+    <p class="muted">Ends the sleep in ${esc(PLACES[e.place]?.short)} and starts a new one where he is now.</p>
+    <div class="field"><span class="lab">Now sleeping in</span>${chipsHTML("place", PLACE_ORDER.filter((p) => p !== e.place).map((p) => [p, PLACES[p].label]), "")}</div>
+    <div class="field"><label>When</label><input type="datetime-local" name="t" value="${toInput(Date.now())}" required></div>
+    <div class="field"><label>Why (optional)</label><input name="note" placeholder="e.g. woke crying at 50 min, transferred back"></div>
+    ${e.learning?.on ? `<div class="box"><div class="lab" style="font-weight:600">Sleep learning attempt</div>
+      <div class="row2"><div class="field"><label>Check-ins</label><input type="number" name="checks" min="0" inputmode="numeric" value="${e.learning.checks ?? ""}"></div>
+      <div class="field"><label>Minutes to fall asleep</label><input type="number" name="mts" min="0" inputmode="numeric" value="${e.learning.minutesToSleep ?? ""}"></div></div>
+      <div class="field"><span class="lab">How it went</span>${chipsHTML("outcome", OUTCOMES, e.learning.outcome || "")}</div></div>` : ""}`,
+    async (f) => {
+      if (!f.place.value) { alert("Pick where he is now."); return false; }
+      const t = fromInput(f.t.value);
+      if (t <= e.t) { alert("The move has to be after he fell asleep."); return false; }
+      if (t > Date.now() + 5 * MIN) { alert("That time is in the future."); return false; }
+      const patch = { end: t, note: [e.note, f.note.value.trim() && "moved: " + f.note.value.trim()].filter(Boolean).join(" · ") };
+      if (e.learning?.on) patch.learning = { on: true, checks: f.checks.value === "" ? null : +f.checks.value,
+        minutesToSleep: f.mts.value === "" ? null : +f.mts.value, outcome: f.outcome.value || null };
+      await S.updateEvent(e.id, patch);
+      await S.addEvent({ kind: "sleep", place: f.place.value, t, end: null, note: "", learning: { on: false }, by: st.user.email });
+    });
+}
+
+boot();
