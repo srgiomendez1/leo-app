@@ -103,6 +103,14 @@ export function subscribeEvents(since, cb, onError) {
   );
 }
 
+// One-time read of every entry, oldest first (for downloads).
+export async function getAllEvents() {
+  if (DEMO) return demoEvents().slice().sort((a, b) => a.t - b.t);
+  const q = fb.query(fb.collection(fb.db, "families", FAMILY, "events"), fb.orderBy("t"));
+  const snap = await fb.getDocs(q);
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+}
+
 const clean = (o) => JSON.parse(JSON.stringify(o)); // Firestore rejects undefined
 
 export async function addEvent(e) {

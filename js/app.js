@@ -381,14 +381,76 @@ function renderHistory() {
     </div>
     <div class="card"><h3>${fmtDay(a)}</h3>${stripHTML(a, b)}${legendHTML()}</div>
     <div class="card">${listHTML(evs)}</div>
-    <div class="actions"><button class="btn" id="h-feed">➕ Add feed</button><button class="btn" id="h-sleep">➕ Add sleep</button></div>`;
+    <div class="actions"><button class="btn" id="h-feed">➕ Add feed</button><button class="btn" id="h-sleep">➕ Add sleep</button></div>
+    <div class="card"><h3>Download entries</h3>
+      <p class="muted">Every feed and sleep logged so far, as a file you can open in Excel or Google Sheets.</p>
+      <div class="actions"><button class="btn" id="h-csv">⬇️ Spreadsheet (CSV)</button><button class="btn" id="h-json">⬇️ Full backup (JSON)</button></div></div>`;
   $("#h-prev").onclick = () => { st.histDay = addDays(a, -1); render(); };
   $("#h-next").onclick = () => { st.histDay = addDays(a, 1); render(); };
   $("#h-date").onchange = (e) => { if (e.target.value) { st.histDay = startOfDay(new Date(e.target.value + "T12:00").getTime()); render(); } };
   const defaultT = Math.min(Date.now(), a + 12 * 3600e3);
   $("#h-feed").onclick = () => feedSheet(null, defaultT);
   $("#h-sleep").onclick = () => sleepSheet({ mode: "past", at: defaultT });
+  $("#h-csv").onclick = (ev) => downloadEntries("csv", ev.currentTarget);
+  $("#h-json").onclick = (ev) => downloadEntries("json", ev.currentTarget);
   wireList(root);
+}
+
+// ---------------- DOWNLOAD ----------------
+const xPad = (n) => String(n).padStart(2, "0");
+const xDate = (t) => { const d = new Date(t); return `${d.getFullYear()}-${xPad(d.getMonth() + 1)}-${xPad(d.getDate())}`; };
+const xTime = (t) => { const d = new Date(t); return `${xPad(d.getHours())}:${xPad(d.getMinutes())}`; };
+const csvCell = (v) => {
+  if (v == null) return "";
+  const s = String(v);
+  return /[",\n\r]/.test(s) || /^[=+\-@]/.test(s) ? `"${(/^[=+\-@]/.test(s) ? "'" : "") + s.replace(/"/g, '""')}"` : s;
+};
+export function entriesToCSV(events) {
+  const head = ["Type", "Date", "Start", "End", "Minutes", "Ounces", "Food", "Place", "On his own",
+    "Sleep learning", "Check-ins", "Minutes to fall asleep", "Outcome", "Note", "Logged by"];
+  const rows = events.map((e) => {
+    const by = nameOf(e.by);
+    if (e.kind === "feed") {
+      return ["Feed", xDate(e.t), xTime(e.t), "", "", e.oz ?? "", FOODS[e.food]?.label || e.food || "",
+        "", "", "", "", "", "", e.note || "", by];
+    }
+    const L = e.learning || {};
+    const end = e.end == null ? null : e.end;
+    return ["Sleep", xDate(e.t), xTime(e.t), end == null ? "still asleep" : xTime(end),
+      end == null ? "" : Math.round((end - e.t) / MIN), "", "", PLACES[e.place]?.label || e.place || "",
+      PLACES[e.place]?.indep ? "yes" : "no", L.on ? "yes" : "", L.on ? (L.checks ?? "") : "",
+      L.on ? (L.minutesToSleep ?? "") : "", L.on ? (Object.fromEntries(OUTCOMES)[L.outcome] || L.outcome || "") : "", e.note || "", by];
+  });
+  return [head, ...rows].map((r) => r.map(csvCell).join(",")).join("\r\n") + "\r\n";
+}
+async function downloadEntries(kind, btn) {
+  const label = btn.textContent;
+  btn.disabled = true; btn.textContent = "Preparing…";
+  try {
+    const events = await S.getAllEvents();
+    const stamp = xDate(Date.now());
+    let blob, name;
+    if (kind === "csv") {
+      blob = new Blob(["\ufeff" + entriesToCSV(events)], { type: "text/csv;charset=utf-8" });
+      name = `leo-entries-${stamp}.csv`;
+    } else {
+      const clean = events.map(({ by, ...e }) => ({ ...e, by: nameOf(by) }));
+      blob = new Blob([JSON.stringify({ exported: new Date().toISOString(), entries: clean, plan: st.plan }, null, 2)], { type: "application/json" });
+      name = `leo-backup-${stamp}.json`;
+    }
+    const file = new File([blob], name, { type: blob.type });
+    if (navigator.canShare && /iPhone|iPad|Android/i.test(navigator.userAgent) && navigator.canShare({ files: [file] })) {
+      try { await navigator.share({ files: [file], title: name }); return; } catch (e) { if (e.name === "AbortError") return; }
+    }
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  } catch (e) {
+    alert("Couldn't download the entries: " + (e.message || e));
+  } finally {
+    btn.disabled = false; btn.textContent = label;
+  }
 }
 
 // ---------------- PHOTO ----------------
