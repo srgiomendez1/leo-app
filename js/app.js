@@ -63,7 +63,8 @@ function onDataError(err) {
 }
 
 function stopSubs() {
-  for (const k of ["unsub", "unsubPlan", "unsubPhoto", "unsubFb", "unsubInfo", "unsubIc"]) { st[k] && st[k](); st[k] = null; }
+  for (const k of ["unsub", "unsubPlan", "unsubPhoto", "unsubFb", "unsubInfo", "unsubIc", "unsubPh"]) { st[k] && st[k](); st[k] = null; }
+  st.photoDay = null;
 }
 function startSubs(since) {
   st.unsub && st.unsub();
@@ -73,8 +74,9 @@ function startSubs(since) {
     st.unsubPlan = S.subscribePlan((p) => { st.plan = !p || isOldStarter(p) ? DEFAULT_PLAN : p; render(); }, onDataError);
     st.unsubPhoto = S.subscribePhoto(showPhoto, onDataError);
     st.unsubFb = S.subscribeFeedback((l) => { st.feedback = l; if (st.view === "feedback") render(); }, onDataError);
-    st.unsubInfo = S.subscribeInfo((d) => { st.info = d; if (st.view === "info" && !st.editingInfo) render(); }, onDataError);
-    st.unsubIc = S.subscribeInfoComments((l) => { st.infoComments = l; if (st.view === "info" && !st.editingInfo) render(); }, onDataError);
+    const planIdle = () => st.view === "plan" && !st.editingInfo && !st.editingPlan && !(document.activeElement?.closest?.("#ic-form"));
+    st.unsubInfo = S.subscribeInfo((d) => { st.info = d; if (planIdle()) render(); }, onDataError);
+    st.unsubIc = S.subscribeInfoComments((l) => { st.infoComments = l; if (planIdle()) render(); }, onDataError);
     importInfoFromLink();
   }
 }
@@ -83,8 +85,9 @@ function startSubs(since) {
 document.querySelectorAll(".tabs button").forEach((b) => {
   b.onclick = () => {
     st.view = b.dataset.view;
+    st.gallery = false;
     document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("on", x === b));
-    ["today", "plan", "trends", "history", "info", "feedback"].forEach((v) => ($("#view-" + v).hidden = v !== st.view));
+    ["today", "plan", "trends", "history", "feedback"].forEach((v) => ($("#view-" + v).hidden = v !== st.view));
     scrollTo(0, 0);
     render();
   };
@@ -93,7 +96,7 @@ setInterval(() => st.view === "today" && !$("#sheet").open && render(), 60e3);
 
 function render() {
   if (!st.user || !st.plan) return;
-  ({ today: renderToday, plan: renderPlan, trends: renderTrends, history: renderHistory, info: renderInfo, feedback: renderFeedback })[st.view]();
+  ({ today: renderToday, plan: renderPlan, trends: renderTrends, history: renderHistory, feedback: renderFeedback })[st.view]();
 }
 
 // ---------------- shared bits ----------------
@@ -186,7 +189,14 @@ function renderToday() {
   const next = nextPlanItem();
   const todays = st.events.filter((e) => e.t >= startOfDay(now) || (e.kind === "sleep" && sleepEnd(e) > startOfDay(now))).reverse();
 
+  const hr = new Date(now).getHours();
+  const hello = hr < 12 ? "Good morning" : hr < 17 ? "Good afternoon" : "Good evening";
+  const sundayFootball = new Date(now).getDay() === 0 && [8, 9, 10, 11, 0, 1].includes(new Date(now).getMonth());
+  wantPhotos(dayKey(now));
   root.innerHTML = `
+    <div class="dayhead"><div><div class="date">${esc(fmtLongDay(now))}</div>
+      <div class="muted">${hello}, ${esc(nameOf(st.user.email, st.user.displayName))}${sundayFootball ? " · 🏈 Sunday: go Lions!" : ""}</div></div>
+      <img src="icons/lion.svg" alt="" class="dayhead-lion"></div>
     ${status}
     <div class="actions">
       <button class="btn primary" id="b-feed">🍼 Log feed</button>
@@ -202,7 +212,8 @@ function renderToday() {
       ${next.item.details ? `<div class="muted">${esc(next.item.details)}</div>` : ""}
       ${reminderHTML()}</div>` : ""}
     <div class="card"><h3>Last 24 hours</h3>${stripHTML(now - 864e5, now)}${legendHTML()}</div>
-    <div class="card"><h3>Today</h3>${listHTML(todays)}</div>`;
+    <div class="card"><h3>Today</h3>${listHTML(todays)}</div>
+    ${photosHTML(dayKey(now))}`;
 
   $("#b-feed").onclick = () => feedSheet();
   $("#b-sleep") && ($("#b-sleep").onclick = () => sleepSheet({ mode: "start" }));
@@ -210,6 +221,7 @@ function renderToday() {
   $("#b-wake") && ($("#b-wake").onclick = () => sleepSheet({ event: open, mode: "wake" }));
   $("#b-move") && ($("#b-move").onclick = () => moveSheet(open));
   wireList(root);
+  wirePhotos(root);
 }
 
 function reminderHTML() {
@@ -236,6 +248,7 @@ function nextPlanItem() {
 function renderPlan() {
   const root = $("#view-plan");
   if (st.editingPlan) return renderPlanEdit(root);
+  if (st.editingInfo) return renderInfoEdit(root);
   const p = st.plan, items = sortedItems(), now = hhmm();
   let currentIdx = -1;
   items.forEach((it, i) => { if (it.time && it.time <= now) currentIdx = i; });
@@ -251,12 +264,14 @@ function renderPlan() {
     <div class="card dodont"><div class="do"><h3>Do</h3><ul>${(p.dos || []).map((d) => `<li>${esc(d)}</li>`).join("")}</ul></div>
       <div class="dont"><h3>Don't</h3><ul>${(p.donts || []).map((d) => `<li>${esc(d)}</li>`).join("")}</ul></div></div>
     ${p.notes ? `<div class="card"><h3>Notes</h3><div style="white-space:pre-wrap">${esc(p.notes)}</div></div>` : ""}
+    ${guideHTML()}
     <div class="hand-log"><h2>Leo's log · date: ____________</h2>
       <table><tr><th style="width:14%">Time</th><th style="width:22%">Feed (oz, type)</th><th style="width:22%">Sleep (start–end)</th><th style="width:18%">Where</th><th>Notes</th></tr>
       ${"<tr><td></td><td></td><td></td><td></td><td></td></tr>".repeat(18)}</table>
       <p style="font-size:9pt">Where: crib · bassinet (parents' room) · nursery crib · on a parent (parents' room) · on a parent (nursery)</p></div>`;
   $("#p-edit").onclick = () => { st.editingPlan = true; render(); };
   $("#p-print").onclick = () => window.print();
+  wireGuide(root);
 }
 
 function renderPlanEdit(root) {
@@ -338,7 +353,7 @@ function drawCharts(rows, attempts) {
   const stacked = { ...base, scales: { x: { stacked: true, grid: { display: false } }, y: { stacked: true, beginAtZero: true } } };
   st.charts.push(new Chart($("#c-indep"), {
     type: "line",
-    data: { labels, datasets: [{ label: "minutes", data: rows.map((r) => Math.round(r.longestIndep)), borderColor: "#1f6f8b", backgroundColor: "rgba(31,111,139,.15)", fill: true, tension: .3 }] },
+    data: { labels, datasets: [{ label: "minutes", data: rows.map((r) => Math.round(r.longestIndep)), borderColor: "#0076b6", backgroundColor: "rgba(0,118,182,.14)", fill: true, tension: .3 }] },
     options: { ...base, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true } } },
   }));
   st.charts.push(new Chart($("#c-sleep"), {
@@ -357,9 +372,9 @@ function drawCharts(rows, attempts) {
       data: {
         labels: attempts.map((e) => `${new Date(e.t).getMonth() + 1}/${new Date(e.t).getDate()} ${fmtTime(e.t)}`),
         datasets: [
-          { label: "Minutes to fall asleep", data: attempts.map((e) => e.learning.minutesToSleep ?? null), backgroundColor: "#5fbfae" },
-          { label: "Check-ins", data: attempts.map((e) => e.learning.checks ?? null), backgroundColor: "#f0a35e" },
-          { label: "Then slept (min)", data: attempts.map((e) => e.end ? Math.round((e.end - e.t) / MIN) : null), backgroundColor: "#1f6f8b" },
+          { label: "Minutes to fall asleep", data: attempts.map((e) => e.learning.minutesToSleep ?? null), backgroundColor: "#8fb3cf" },
+          { label: "Check-ins", data: attempts.map((e) => e.learning.checks ?? null), backgroundColor: "#d9a066" },
+          { label: "Then slept (min)", data: attempts.map((e) => e.end ? Math.round((e.end - e.t) / MIN) : null), backgroundColor: "#0076b6" },
         ],
       },
       options: { ...base, scales: { x: { grid: { display: false } }, y: { beginAtZero: true } } },
@@ -370,6 +385,8 @@ function drawCharts(rows, attempts) {
 // ---------------- HISTORY ----------------
 function renderHistory() {
   const root = $("#view-history"), a = st.histDay, b = addDays(a, 1);
+  if (st.gallery) return renderGallery(root);
+  wantPhotos(dayKey(a));
   if (a < st.since) startSubs(addDays(a, -7));
   const [r] = dailySummary(st.events, a, 1);
   const evs = st.events.filter((e) => (e.t >= a && e.t < b) || (e.kind === "sleep" && e.t < a && sleepEnd(e) > a)).reverse();
@@ -385,6 +402,8 @@ function renderHistory() {
     <div class="card"><h3>${fmtDay(a)}</h3>${stripHTML(a, b)}${legendHTML()}</div>
     <div class="card">${listHTML(evs)}</div>
     <div class="actions"><button class="btn" id="h-feed">➕ Add feed</button><button class="btn" id="h-sleep">➕ Add sleep</button></div>
+    ${photosHTML(dayKey(a))}
+    <button class="btn big" id="h-gallery" style="margin-bottom:.9rem">🖼️ All photos, newest first</button>
     <div class="card"><h3>Download entries</h3>
       <p class="muted">Every feed and sleep logged so far, as a file you can open in Excel or Google Sheets.</p>
       <div class="actions"><button class="btn" id="h-csv">⬇️ Spreadsheet (CSV)</button><button class="btn" id="h-json">⬇️ Full backup (JSON)</button></div></div>`;
@@ -396,7 +415,9 @@ function renderHistory() {
   $("#h-sleep").onclick = () => sleepSheet({ mode: "past", at: defaultT });
   $("#h-csv").onclick = (ev) => downloadEntries("csv", ev.currentTarget);
   $("#h-json").onclick = (ev) => downloadEntries("json", ev.currentTarget);
+  $("#h-gallery").onclick = () => { st.gallery = true; st.galleryList = null; scrollTo(0, 0); render(); };
   wireList(root);
+  wirePhotos(root);
 }
 
 // ---------------- DOWNLOAD ----------------
@@ -479,6 +500,158 @@ $("#photo-in").onchange = async (ev) => {
   } catch (e) { alert("Couldn't use that photo: " + (e.message || e)); }
 };
 
+// ---------------- DAY PHOTOS ----------------
+// Kept in the database behind sign-in: a small thumbnail per photo, and a larger copy
+// loaded only when someone opens it.
+const fmtLongDay = (t) => new Date(t).toLocaleDateString([], { weekday: "long", month: "long", day: "numeric", year: "numeric" });
+function wantPhotos(day) {
+  if (st.photoDay === day) return;
+  st.unsubPh && st.unsubPh();
+  st.photoDay = day; st.dayPhotos = [];
+  st.unsubPh = S.subscribePhotosForDay(day, (l) => {
+    st.dayPhotos = l;
+    if (st.view === "today" || (st.view === "history" && !st.gallery)) render();
+  }, onDataError);
+}
+const thumbBtn = (p) => `<button type="button" class="pthumb" data-pid="${esc(p.id)}" title="${esc(p.caption || "")}"><img src="${esc(p.thumb)}" alt="${esc(p.caption || "photo")}" loading="lazy"></button>`;
+function photosHTML(day) {
+  const l = st.photoDay === day ? st.dayPhotos || [] : [];
+  return `<div class="card photos"><div class="plan-head"><h3 style="margin:0">📷 Photos (${l.length})</h3>
+      <button class="btn small primary" data-addphoto="${day}">+ Add photo</button></div>
+    ${l.length ? `<div class="pgrid">${l.map(thumbBtn).join("")}</div>` : `<p class="muted" style="margin:.5rem 0 0">No photos for this day yet.</p>`}</div>`;
+}
+function wirePhotos(root) {
+  root.querySelectorAll("[data-addphoto]").forEach((b) => (b.onclick = () => pickPhotos(b.dataset.addphoto)));
+  root.querySelectorAll("[data-pid]").forEach((b) => (b.onclick = () => {
+    const p = [...(st.dayPhotos || []), ...(st.galleryList || [])].find((x) => x.id === b.dataset.pid);
+    if (p) photoViewer(p);
+  }));
+}
+function pickPhotos(day) {
+  const inp = document.createElement("input");
+  inp.type = "file"; inp.accept = "image/*"; inp.multiple = true;
+  inp.onchange = () => inp.files.length && photoSheet([...inp.files], day);
+  inp.click();
+}
+const loadImg = (file) => new Promise((res, rej) => {
+  const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error("that file isn't a photo this phone can open")); i.src = URL.createObjectURL(file);
+});
+// Scale down and re-encode until the photo fits (Firestore keeps up to about 1 MB a record).
+function shrink(img, max, maxChars) {
+  let k = Math.min(1, max / Math.max(img.naturalWidth || img.width, img.naturalHeight || img.height));
+  for (let tries = 0; tries < 6; tries++) {
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round((img.naturalWidth || img.width) * k));
+    c.height = Math.max(1, Math.round((img.naturalHeight || img.height) * k));
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    for (const q of [0.82, 0.72, 0.62]) { const u = c.toDataURL("image/jpeg", q); if (u.length <= maxChars) return u; }
+    k *= 0.8;
+  }
+  throw new Error("the photo is too large");
+}
+// When the photo was taken, from its EXIF data (JPEG only); null if it can't be read.
+async function exifDate(file) {
+  const v = new DataView(await file.slice(0, 256 * 1024).arrayBuffer());
+  if (v.byteLength < 4 || v.getUint16(0) !== 0xffd8) return null;
+  let o = 2;
+  while (o + 10 < v.byteLength) {
+    const m = v.getUint16(o), len = v.getUint16(o + 2);
+    if ((m & 0xff00) !== 0xff00) return null;
+    if (m === 0xffe1 && v.getUint32(o + 4) === 0x45786966) {
+      const tiff = o + 10, le = v.getUint16(tiff) === 0x4949;
+      const u16 = (p) => v.getUint16(p, le), u32 = (p) => v.getUint32(p, le);
+      const str = (p, n) => { let s = ""; for (let i = 0; i < n - 1; i++) s += String.fromCharCode(v.getUint8(p + i)); return s; };
+      const scan = (ifd, want) => {
+        const out = {}, n = u16(ifd);
+        for (let i = 0; i < n; i++) { const e = ifd + 2 + i * 12, tag = u16(e); if (want.includes(tag)) out[tag] = { count: u32(e + 4), val: u32(e + 8) }; }
+        return out;
+      };
+      const a = scan(tiff + u32(tiff + 4), [0x8769, 0x0132]);
+      let s = null;
+      if (a[0x8769]) { const b = scan(tiff + a[0x8769].val, [0x9003]); if (b[0x9003]) s = str(tiff + b[0x9003].val, b[0x9003].count); }
+      if (!s && a[0x0132]) s = str(tiff + a[0x0132].val, a[0x0132].count);
+      const d = s && s.match(/^(\d{4}):(\d\d):(\d\d) (\d\d):(\d\d):(\d\d)/);
+      if (!d) return null;
+      const t = new Date(+d[1], d[2] - 1, +d[3], +d[4], +d[5], +d[6]).getTime();
+      return t > 0 && t <= Date.now() + 864e5 ? t : null;
+    }
+    o += 2 + len;
+  }
+  return null;
+}
+async function photoSheet(files, defaultDay) {
+  files = files.slice(0, 10);
+  const taken = await Promise.all(files.map((f) => exifDate(f).catch(() => null)));
+  const day = taken[0] ? dayKey(taken[0]) : defaultDay;
+  const previews = files.map((f) => URL.createObjectURL(f));
+  openSheet(`
+    <h2>Add ${files.length > 1 ? files.length + " photos" : "a photo"}</h2>
+    <div class="pgrid">${previews.map((u) => `<div class="pthumb"><img src="${u}" alt=""></div>`).join("")}</div>
+    <div class="field"><label>Date</label><input type="date" name="day" value="${day}" max="${dayKey(Date.now())}" required>
+      <div class="muted">${taken[0] ? `The photo says it was taken ${esc(fmtDay(taken[0]))} at ${esc(fmtTime(taken[0]))}.` : "Change it if the photo is from another day."}</div></div>
+    <div class="field"><label>Caption (optional)</label><input name="caption" maxlength="200" placeholder="e.g. First time rolling over"></div>
+    <div class="muted" id="ph-prog"></div>`,
+    async (f) => {
+      const d = f.day.value, caption = f.caption.value.trim();
+      for (let i = 0; i < files.length; i++) {
+        $("#ph-prog").textContent = `Saving ${i + 1} of ${files.length}…`;
+        const img = await loadImg(files[i]);
+        const t = taken[i] && dayKey(taken[i]) === d ? taken[i] : new Date(d + "T12:00").getTime() + i;
+        const data = shrink(img, 1600, 900000), thumb = shrink(img, 360, 45000);
+        await S.addPhoto({ day: d, t, caption, by: st.user.email, thumb }, data);
+      }
+      previews.forEach((u) => URL.revokeObjectURL(u));
+      st.galleryList = null;
+      if (st.view === "history" && !st.gallery && d !== dayKey(st.histDay)) { st.histDay = startOfDay(new Date(d + "T12:00").getTime()); render(); }
+      else if (st.gallery) render();
+    });
+}
+async function photoViewer(p) {
+  const mine = p.by === st.user.email;
+  form.innerHTML = `
+    <div class="pview"><img id="pv-img" src="${esc(p.thumb)}" alt="${esc(p.caption || "photo")}"></div>
+    <div><b>${esc(fmtLongDay(p.t))}</b>${p.caption && !mine ? ` · ${esc(p.caption)}` : ""}</div>
+    <div class="muted">Added by ${esc(nameOf(p.by))}</div>
+    ${mine ? `<div class="field"><label>Caption</label><input name="caption" maxlength="200" value="${esc(p.caption || "")}"></div>` : ""}
+    <div class="sheet-actions">${mine ? `<button type="button" class="btn warn" id="pv-del">Delete</button>` : ""}
+      <button type="button" class="btn" id="pv-dl">⬇️ Save</button><span class="spacer"></span>
+      ${mine ? `<button type="button" class="btn" id="pv-cap">Save caption</button>` : ""}
+      <button type="button" class="btn primary" id="pv-close">Close</button></div>`;
+  form.onsubmit = (ev) => ev.preventDefault();
+  dlg.showModal();
+  let full = null;
+  $("#pv-close").onclick = () => dlg.close();
+  $("#pv-dl").onclick = async () => {
+    const blob = await (await fetch(full || p.thumb)).blob();
+    const file = new File([blob], `leo-${p.day}.jpg`, { type: "image/jpeg" });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file] }); } catch (e) {} return; }
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = file.name; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  };
+  if (mine) {
+    $("#pv-del").onclick = async () => { if (confirm("Delete this photo for everyone?")) { await S.deletePhoto(p.id); st.galleryList = null; dlg.close(); if (st.gallery) render(); } };
+    $("#pv-cap").onclick = async () => { await S.updatePhoto(p.id, { caption: form.elements.caption.value.trim() }); st.galleryList = null; dlg.close(); if (st.gallery) render(); };
+  }
+  full = await S.getPhotoFull(p.id).catch(() => null);
+  if (full && dlg.open && $("#pv-img")) $("#pv-img").src = full;
+}
+async function renderGallery(root) {
+  root.innerHTML = `<div class="daynav"><button class="btn small" id="g-back">‹ Back to the day</button><h2 style="margin:0">🖼️ All photos</h2><span></span></div>
+    <div id="g-list">${st.galleryList ? "" : `<p class="muted">Loading…</p>`}</div>`;
+  $("#g-back").onclick = () => { st.gallery = false; render(); };
+  if (!st.galleryList) {
+    try { st.galleryList = await S.getAllPhotos(); } catch (e) { onDataError(e); return; }
+    if (!st.gallery || st.view !== "history") return;
+  }
+  const groups = [];
+  for (const p of st.galleryList) { const g = groups[groups.length - 1]; g && g.day === p.day ? g.items.push(p) : groups.push({ day: p.day, items: [p] }); }
+  $("#g-list").innerHTML = groups.length ? groups.map((g) => `<div class="card"><div class="plan-head"><h3 style="margin:0">${esc(fmtLongDay(new Date(g.day + "T12:00").getTime()))}</h3>
+      <button class="btn small" data-goday="${g.day}">Open day</button></div><div class="pgrid">${g.items.map(thumbBtn).join("")}</div></div>`).join("")
+    : `<div class="card"><p class="muted">No photos yet. Add one from Today or from any day here in History.</p></div>`;
+  root.querySelectorAll("[data-goday]").forEach((b) => (b.onclick = () => { st.histDay = startOfDay(new Date(b.dataset.goday + "T12:00").getTime()); st.gallery = false; scrollTo(0, 0); render(); }));
+  wirePhotos(root);
+}
+
 // ---------------- USEFUL INFO ----------------
 // The page's text lives in Firestore (behind sign-in), never in this public code.
 // Format: "## Heading", "### Subheading", "- bullet", "1. numbered", "| a | b |" tables,
@@ -530,34 +703,33 @@ function mdToHTML(text) {
   return { html, toc };
 }
 
-function renderInfo() {
-  const root = $("#view-info"), d = st.info, comments = st.infoComments || [];
-  if (st.editingInfo) {
-    root.innerHTML = `
-      <form class="card" id="info-form" style="display:grid;gap:.7rem">
-        <h2>Edit useful info</h2>
-        <div class="muted">"## " starts a section, "- " a bullet, "1. " a numbered step, **bold**, and "> " a highlighted note. Everyone sees your changes right away, and older versions are kept.</div>
-        <textarea name="text" rows="22" style="font-size:.9rem">${esc(d?.text || "")}</textarea>
-        <div class="actions"><button type="button" class="btn" id="info-cancel">Cancel</button><button class="btn primary">Save</button></div>
-      </form>`;
-    $("#info-cancel").onclick = () => { st.editingInfo = false; render(); };
-    $("#info-form").onsubmit = async (ev) => {
-      ev.preventDefault();
-      await S.saveInfo(ev.target.elements.text.value, st.user.email);
-      st.editingInfo = false; render();
-    };
-    return;
+// The guide sits under the plan as fold-out sections, one per "## " heading.
+function splitSections(text) {
+  const out = [], pre = [];
+  let cur = null;
+  for (const line of String(text || "").replace(/\r/g, "").split("\n")) {
+    const m = line.match(/^##\s+(.*)$/);
+    if (m) { cur = { title: m[1].trim(), lines: [] }; out.push(cur); }
+    else (cur ? cur.lines : pre).push(line);
   }
-  const { html, toc } = mdToHTML(d?.text);
-  root.innerHTML = `
-    <div class="card md">
-      <h2 style="margin-top:0">📘 Useful info</h2>
-      ${d?.text ? `<div class="toc no-print">${toc.map((t) => `<a href="#${slug(t)}">${esc(t)}</a>`).join("")}</div>${html}
-        <p class="muted">Updated ${fmtDay(d.updatedAt)} ${fmtTime(d.updatedAt)} by ${esc(nameOf(d.by))}</p>`
+  return { pre: pre.join("\n").trim(), sections: out.map((x) => ({ title: x.title, body: x.lines.join("\n") })) };
+}
+function guideHTML() {
+  const d = st.info, comments = st.infoComments || [];
+  st.openFolds = st.openFolds || new Set();
+  const { pre, sections } = splitSections(d?.text);
+  return `
+    <div class="card md guide">
+      <div class="plan-head"><h2 style="margin:0">📘 Sleep plan guide</h2>
+        <div class="no-print guide-btns"><button class="btn small" id="g-all">${sections.length && sections.every((s, i) => st.openFolds.has(i)) ? "Close all" : "Open all"}</button>
+        <button class="btn small" id="g-edit">Edit</button><button class="btn small" id="g-print">Print</button></div></div>
+      ${d?.text ? `${pre ? mdToHTML(pre).html : ""}
+        ${sections.map((sec, i) => `<details class="fold" data-fold="${i}" ${st.openFolds.has(i) ? "open" : ""}>
+          <summary>${inline(sec.title)}</summary><div class="fold-body">${mdToHTML(sec.body).html}</div></details>`).join("")}
+        <p class="muted" style="margin-top:.8rem">Updated ${fmtDay(d.updatedAt)} ${fmtTime(d.updatedAt)} by ${esc(nameOf(d.by))}</p>`
       : `<p class="muted">Nothing here yet. Tap Edit to add notes everyone should read.</p>`}
-      <div class="actions no-print"><button class="btn" id="info-edit">✏️ Edit</button><button class="btn" id="info-print">🖨️ Print</button></div>
     </div>
-    <div class="card no-print" id="comments"><h3>Comments (${comments.length})</h3>
+    <div class="card no-print" id="comments"><h3>💬 Comments (${comments.length})</h3>
       ${comments.map((c) => `<div class="fb-item"><div class="fb-text">${esc(c.text)}</div>
         <div class="fb-meta"><span>${esc(nameOf(c.by))} · ${fmtDay(c.at)} ${fmtTime(c.at)}</span>
         ${c.by === st.user.email ? `<button class="btn small" data-ic="${c.id}">Delete</button>` : ""}</div></div>`).join("") || `<p class="muted">No comments yet.</p>`}
@@ -566,16 +738,47 @@ function renderInfo() {
         <button class="btn primary">Post comment</button>
       </form>
     </div>`;
-  $("#info-edit").onclick = () => { st.editingInfo = true; render(); };
-  $("#info-print").onclick = () => { document.body.classList.add("print-info"); window.print(); setTimeout(() => document.body.classList.remove("print-info"), 500); };
-  root.querySelectorAll(".toc a").forEach((a) => (a.onclick = (ev) => { ev.preventDefault(); document.getElementById(a.getAttribute("href").slice(1))?.scrollIntoView({ behavior: "smooth" }); }));
+}
+function wireGuide(root) {
+  const folds = [...root.querySelectorAll("details.fold")];
+  folds.forEach((f) => f.addEventListener("toggle", () => {
+    const i = +f.dataset.fold;
+    f.open ? st.openFolds.add(i) : st.openFolds.delete(i);
+    $("#g-all").textContent = folds.every((x) => x.open) ? "Close all" : "Open all";
+  }));
+  $("#g-all").onclick = () => { const open = !folds.every((x) => x.open); folds.forEach((f) => (f.open = open)); };
+  $("#g-edit").onclick = () => { st.editingInfo = true; scrollTo(0, 0); render(); };
+  $("#g-print").onclick = () => {
+    const was = folds.map((f) => f.open);
+    folds.forEach((f) => (f.open = true));
+    document.body.classList.add("print-info");
+    window.print();
+    setTimeout(() => { document.body.classList.remove("print-info"); folds.forEach((f, i) => (f.open = was[i])); }, 500);
+  };
   $("#ic-form").onsubmit = async (ev) => {
     ev.preventDefault();
     const text = ev.target.elements.text.value.trim();
     if (!text) return;
+    ev.target.elements.text.value = "";
     await S.addInfoComment(text, st.user.email);
   };
   root.querySelectorAll("[data-ic]").forEach((b) => (b.onclick = () => confirm("Delete your comment?") && S.deleteInfoComment(b.dataset.ic)));
+}
+function renderInfoEdit(root) {
+  const d = st.info;
+  root.innerHTML = `
+    <form class="card" id="info-form" style="display:grid;gap:.7rem">
+      <h2>Edit the sleep plan guide</h2>
+      <div class="muted">Each "## " line starts a fold-out section. "- " makes a bullet, "1. " a numbered step, **bold** for bold, and "> " a highlighted note. Everyone sees your changes right away, and older versions are kept.</div>
+      <textarea name="text" rows="22" style="font-size:.9rem">${esc(d?.text || "")}</textarea>
+      <div class="actions"><button type="button" class="btn" id="info-cancel">Cancel</button><button class="btn primary">Save</button></div>
+    </form>`;
+  $("#info-cancel").onclick = () => { st.editingInfo = false; render(); };
+  $("#info-form").onsubmit = async (ev) => {
+    ev.preventDefault();
+    await S.saveInfo(ev.target.elements.text.value, st.user.email);
+    st.editingInfo = false; render();
+  };
 }
 
 // A one-time link (#import-info=...) loads text into the page. The text rides in the
@@ -589,9 +792,9 @@ async function importInfoFromLink() {
     const bytes = Uint8Array.from(atob(b64 + "===".slice((b64.length + 3) % 4)), (c) => c.charCodeAt(0));
     const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
     const text = await new Response(stream).text();
-    if (!confirm("Load the shared Useful info page from this link? It replaces what's there now (the old version is kept).")) return;
+    if (!confirm("Load the sleep plan guide from this link? It replaces what's there now (the old version is kept).")) return;
     await S.saveInfo(text, st.user.email);
-    document.querySelector('.tabs [data-view="info"]').click();
+    document.querySelector('.tabs [data-view="plan"]').click();
   } catch (e) {
     alert("That link didn't work: " + (e.message || e));
   }

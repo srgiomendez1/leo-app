@@ -229,11 +229,59 @@ export async function deleteInfoComment(id) {
   await fb.deleteDoc(fb.doc(fb.db, "families", FAMILY, "infoComments", id));
 }
 
+// ---------- photos by day (behind sign-in) ----------
+// photos/{id}: { day "YYYY-MM-DD", t, caption, by, thumb (small JPEG data URL) }
+// photoFull/{id}: { data (larger JPEG data URL) }, loaded only when a photo is opened.
+const LS_PH = "leo.demo.photos", LS_PHF = "leo.demo.photoFull";
+const phSubs = new Set();
+const demoPh = () => JSON.parse(localStorage.getItem(LS_PH) || "[]");
+const demoPhF = () => JSON.parse(localStorage.getItem(LS_PHF) || "{}");
+const byT = (l) => [...l].sort((a, b) => a.t - b.t);
+const demoPhSave = (l) => { localStorage.setItem(LS_PH, JSON.stringify(l)); phSubs.forEach(({ day, cb }) => cb(byT(l.filter((p) => p.day === day)))); };
+export function subscribePhotosForDay(day, cb, onError) {
+  if (DEMO) { const s = { day, cb }; phSubs.add(s); cb(byT(demoPh().filter((p) => p.day === day))); return () => phSubs.delete(s); }
+  const q = fb.query(fb.collection(fb.db, "families", FAMILY, "photos"), fb.where("day", "==", day));
+  return fb.onSnapshot(q, (snap) => cb(byT(snap.docs.map((d) => ({ id: d.id, ...d.data() })))), (err) => onError && onError(err));
+}
+export async function getAllPhotos() {
+  if (DEMO) return byT(demoPh()).reverse();
+  const snap = await fb.getDocs(fb.query(fb.collection(fb.db, "families", FAMILY, "photos"), fb.orderBy("t", "desc")));
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+}
+export async function addPhoto(meta, data) {
+  meta = clean({ ...meta, at: Date.now() });
+  if (DEMO) {
+    const id = "p" + Math.random().toString(36).slice(2);
+    const f = demoPhF(); f[id] = data; localStorage.setItem(LS_PHF, JSON.stringify(f));
+    return demoPhSave([...demoPh(), { ...meta, id }]);
+  }
+  const ref = fb.doc(fb.collection(fb.db, "families", FAMILY, "photos"));
+  await fb.setDoc(fb.doc(fb.db, "families", FAMILY, "photoFull", ref.id), { data, by: meta.by });
+  await fb.setDoc(ref, meta);
+}
+export async function getPhotoFull(id) {
+  if (DEMO) return demoPhF()[id] || null;
+  const d = await fb.getDoc(fb.doc(fb.db, "families", FAMILY, "photoFull", id));
+  return d.exists() ? d.data().data : null;
+}
+export async function updatePhoto(id, patch) {
+  patch = clean(patch);
+  if (DEMO) return demoPhSave(demoPh().map((p) => (p.id === id ? { ...p, ...patch } : p)));
+  await fb.updateDoc(fb.doc(fb.db, "families", FAMILY, "photos", id), patch);
+}
+export async function deletePhoto(id) {
+  if (DEMO) { const f = demoPhF(); delete f[id]; localStorage.setItem(LS_PHF, JSON.stringify(f)); return demoPhSave(demoPh().filter((p) => p.id !== id)); }
+  await fb.deleteDoc(fb.doc(fb.db, "families", FAMILY, "photos", id));
+  await fb.deleteDoc(fb.doc(fb.db, "families", FAMILY, "photoFull", id));
+}
+
 export function resetDemo() {
   localStorage.removeItem(LS_EV);
   localStorage.removeItem(LS_PLAN);
   localStorage.removeItem(LS_PHOTO);
   localStorage.removeItem(LS_FB);
+  localStorage.removeItem(LS_PH);
+  localStorage.removeItem(LS_PHF);
   location.reload();
 }
 

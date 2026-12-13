@@ -1,18 +1,18 @@
 // Pure helpers: labels, day bucketing and the numbers behind the dashboard.
 export const PLACES = {
-  crib: { label: "Crib", short: "Crib", indep: true, color: "#2f9e8f" },
-  parents_bassinet: { label: "Parents' room, bassinet", short: "Bassinet", indep: true, color: "#5fbfae" },
-  nursery_crib: { label: "Nursery, crib", short: "Nursery crib", indep: true, color: "#1f6f8b" },
-  parents_on: { label: "Parents' room, on a parent", short: "On parent (P)", indep: false, color: "#f0a35e" },
-  nursery_on: { label: "Nursery, on a parent", short: "On parent (N)", indep: false, color: "#e07a5f" },
+  crib: { label: "Crib", short: "Crib", indep: true, color: "#0076b6" },
+  parents_bassinet: { label: "Parents' room, bassinet", short: "Bassinet", indep: true, color: "#8fb3cf" },
+  nursery_crib: { label: "Nursery, crib", short: "Nursery crib", indep: true, color: "#3f6489" },
+  parents_on: { label: "Parents' room, on a parent", short: "On parent (P)", indep: false, color: "#d9a066" },
+  nursery_on: { label: "Nursery, on a parent", short: "On parent (N)", indep: false, color: "#b4683c" },
 };
 export const PLACE_ORDER = ["crib", "parents_bassinet", "nursery_crib", "parents_on", "nursery_on"];
 
 export const FOODS = {
-  formula: { label: "Formula", color: "#6c8ebf" },
-  breast: { label: "Mama's milk", color: "#d98cb3" },
-  solids: { label: "Solids", color: "#8fbf6c" },
-  other: { label: "Other", color: "#b0a99f" },
+  formula: { label: "Formula", color: "#6f8aa6" },
+  breast: { label: "Mama's milk", color: "#d39cb0" },
+  solids: { label: "Solids", color: "#9aae74" },
+  other: { label: "Other", color: "#b0b7bc" },
 };
 export const FOOD_ORDER = ["formula", "breast", "solids", "other"];
 
