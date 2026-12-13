@@ -168,6 +168,42 @@ const legendHTML = () => `<div class="legend">${PLACE_ORDER.map((p) => `<span><i
   <span><i style="background:#24313a;width:3px"></i>Feed</span></div>`;
 
 // ---------------- TODAY ----------------
+// ---------------- big numbers, awake gauge ----------------
+const bigDur = (min) => {
+  min = Math.max(0, Math.round(min));
+  const h = Math.floor(min / 60), m = min % 60;
+  return h ? `<b>${h}</b><small>hr</small> <b>${m}</b><small>min</small>` : `<b>${m}</b><small>min</small>`;
+};
+const bigNum = (n, unit) => `<b>${n}</b><small>${unit}</small>`;
+const WAKE = () => ({ min: 120, max: 150, ...(st.plan?.wakeWindow || {}) });
+function gaugeHTML(mins, fromT) {
+  const ww = WAKE(), max = 180, cx = 120, cy = 112, r = 92;
+  const ang = (v) => ((150 + (240 * Math.min(Math.max(v, 0), max)) / max) * Math.PI) / 180;
+  const pt = (v, rr) => [cx + rr * Math.cos(ang(v)), cy + rr * Math.sin(ang(v))].map((x) => x.toFixed(1));
+  const arc = (a, b, rr) => { const [x1, y1] = pt(a, rr), [x2, y2] = pt(b, rr); return `M${x1} ${y1}A${rr} ${rr} 0 ${(240 * (b - a)) / max > 180 ? 1 : 0} 1 ${x2} ${y2}`; };
+  let ticks = "";
+  for (let v = 0; v <= max; v += 10) {
+    const major = v % 60 === 0, mid = v % 30 === 0;
+    const [x1, y1] = pt(v, r), [x2, y2] = pt(v, r - (major ? 13 : mid ? 9 : 5));
+    ticks += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" class="${major ? "tk-major" : "tk"}"/>`;
+    if (major) { const [lx, ly] = pt(v, r - 26); ticks += `<text x="${lx}" y="${ly}" class="tk-lbl">${v ? v / 60 + "h" : "0"}</text>`; }
+  }
+  const [nx, ny] = pt(mins, r - 20);
+  const winA = fromT + ww.min * MIN, winB = fromT + ww.max * MIN;
+  const cap = mins < ww.min ? `Nap window ${fmtTime(winA)} to ${fmtTime(winB)}`
+    : mins <= ww.max ? `In his nap window now, until ${fmtTime(winB)}`
+    : `Past his usual window by ${fmtDur(mins - ww.max)}`;
+  return `<div class="gauge"><svg viewBox="0 0 240 190" role="img" aria-label="Awake ${fmtDur(mins)}">
+      <path d="${arc(0, max, r + 6)}" class="g-rim"/>
+      <path d="${arc(ww.min, ww.max, r - 4)}" class="g-win"/>
+      ${ticks}
+      <line x1="${cx}" y1="${cy}" x2="${nx}" y2="${ny}" class="g-needle"/>
+      <circle cx="${cx}" cy="${cy}" r="6" class="g-hub"/>
+      <text x="${cx}" y="${cy + 44}" class="g-big">${fmtDur(mins).replace("h ", " hr ").replace(/m$/, " min")}</text>
+      <text x="${cx}" y="${cy + 64}" class="g-sub">awake</text>
+    </svg><div class="g-cap">${esc(cap)}</div></div>`;
+}
+
 function renderToday() {
   const root = $("#view-today"), now = Date.now();
   const open = openSleep();
@@ -176,14 +212,16 @@ function renderToday() {
   if (open) {
     const mins = (now - open.t) / MIN;
     status = `<div class="card"><div class="status"><div class="big-emoji">${PLACES[open.place]?.indep ? "😴" : "🤗"}</div><div>
-      <div class="what">Sleeping ${fmtDur(mins)}</div>
+      <div class="what">Sleeping</div><div class="bignum">${bigDur(mins)}</div>
       <div class="muted">Since ${fmtTime(open.t)} · ${esc(PLACES[open.place]?.label)}${open.learning?.on ? " · sleep learning" : ""}</div></div></div>
       <div class="status-actions"><button class="btn teal big" id="b-wake">Woke up</button><button class="btn big" id="b-move">Moved him</button></div></div>`;
   } else {
     const lastSleep = lastOf("sleep");
-    status = `<div class="card"><div class="status"><div class="big-emoji">👶</div><div>
-      <div class="what">${lastSleep ? `Awake ${fmtDur((now - lastSleep.end) / MIN)}` : "Awake"}</div>
-      <div class="muted">${lastFeed ? `Last feed ${fmtDur((now - lastFeed.t) / MIN)} ago (${fmtTime(lastFeed.t)}${lastFeed.oz ? ", " + fmtOz(lastFeed.oz) + " oz" : ""})` : "No feeds logged yet"}</div></div></div></div>`;
+    const feedLine = lastFeed ? `Last feed ${fmtDur((now - lastFeed.t) / MIN)} ago (${fmtTime(lastFeed.t)}${lastFeed.oz ? ", " + fmtOz(lastFeed.oz) + " oz" : ""})` : "No feeds logged yet";
+    status = lastSleep
+      ? `<div class="card">${gaugeHTML((now - lastSleep.end) / MIN, lastSleep.end)}<div class="muted center">${feedLine}</div></div>`
+      : `<div class="card"><div class="status"><div class="big-emoji">👶</div><div>
+      <div class="what">Awake</div><div class="muted">${feedLine}</div></div></div></div>`;
   }
   const [r] = dailySummary(st.events, startOfDay(now), 1);
   const next = nextPlanItem();
@@ -204,9 +242,9 @@ function renderToday() {
       ${open ? "" : `<button class="btn wide" id="b-past">➕ Add a past sleep</button>`}
     </div>
     <div class="tiles">
-      <div class="tile"><div class="num">${fmtOz(r.oz)}</div><div class="lbl">oz today (${r.feeds} feeds)</div></div>
-      <div class="tile"><div class="num">${fmtDur(r.sleepMin)}</div><div class="lbl">sleep today</div></div>
-      <div class="tile"><div class="num">${r.longestIndep ? fmtDur(r.longestIndep) : "–"}</div><div class="lbl">longest on his own</div></div>
+      <div class="tile"><div class="num">${bigNum(fmtOz(r.oz), "oz")}</div><div class="lbl">today · ${r.feeds} feeds</div></div>
+      <div class="tile"><div class="num">${bigDur(r.sleepMin)}</div><div class="lbl">sleep today</div></div>
+      <div class="tile"><div class="num">${r.longestIndep ? bigDur(r.longestIndep) : "–"}</div><div class="lbl">longest on his own</div></div>
     </div>
     ${next ? `<div class="card next"><h3>Next on the plan · ${next.when}</h3><div class="what" style="font-weight:700">${esc(next.item.what)}</div>
       ${next.item.details ? `<div class="muted">${esc(next.item.details)}</div>` : ""}
@@ -325,10 +363,10 @@ function renderTrends() {
   root.innerHTML = `
     <div class="range">${[7, 14, 30].map((d) => `<button class="chip ${d === n ? "on" : ""}" data-r="${d}">${d} days</button>`).join("")}</div>
     <div class="tiles four">
-      <div class="tile"><div class="num">${fmtOz(avg(done.map((r) => r.oz)))}</div><div class="lbl">avg oz a day</div></div>
-      <div class="tile"><div class="num">${fmtDur(avg(done.map((r) => r.sleepMin)))}</div><div class="lbl">avg sleep a day</div></div>
-      <div class="tile"><div class="num">${fmtDur(avg(done.map((r) => r.longestIndep)))}</div><div class="lbl">avg longest on his own</div></div>
-      <div class="tile"><div class="num">${best ? fmtDur(best.longestIndep) : "–"}</div><div class="lbl">best on his own${best ? " (" + fmtDay(best.day) + ")" : ""}</div></div>
+      <div class="tile"><div class="num">${bigNum(fmtOz(avg(done.map((r) => r.oz))), "oz")}</div><div class="lbl">avg oz a day</div></div>
+      <div class="tile"><div class="num">${bigDur(avg(done.map((r) => r.sleepMin)))}</div><div class="lbl">avg sleep a day</div></div>
+      <div class="tile"><div class="num">${bigDur(avg(done.map((r) => r.longestIndep)))}</div><div class="lbl">avg longest on his own</div></div>
+      <div class="tile"><div class="num">${best ? bigDur(best.longestIndep) : "–"}</div><div class="lbl">best on his own${best ? " (" + fmtDay(best.day) + ")" : ""}</div></div>
     </div>
     <div class="card"><h3>Longest stretch on his own (minutes)</h3><div class="chart-box"><canvas id="c-indep"></canvas></div>
       <p class="muted">Crib, bassinet or nursery crib, back to back moves counted as one stretch.</p></div>
@@ -383,21 +421,82 @@ function drawCharts(rows, attempts) {
 }
 
 // ---------------- HISTORY ----------------
+// ---------------- month calendar (History) ----------------
+const monthStart = (t) => { const d = new Date(t); d.setDate(1); d.setHours(0, 0, 0, 0); return d.getTime(); };
+const addMonths = (t, n) => { const d = new Date(t); d.setMonth(d.getMonth() + n, 1); return startOfDay(d.getTime()); };
+function wantCalPhotos(m0, nd) {
+  const mk = dayKey(m0);
+  st.calPhotos = st.calPhotos || {};
+  if (mk in st.calPhotos) return;
+  st.calPhotos[mk] = null;
+  S.getPhotosRange(mk, dayKey(addDays(m0, nd - 1))).then((list) => {
+    const by = {};
+    for (const p of list) (by[p.day] = by[p.day] || []).push(p);
+    st.calPhotos[mk] = by;
+    if (st.view === "history" && !st.gallery) render();
+  }).catch((e) => { delete st.calPhotos[mk]; onDataError(e); });
+}
+function calendarHTML() {
+  const m0 = st.calMonth ?? monthStart(st.histDay), d0 = new Date(m0);
+  const nd = new Date(d0.getFullYear(), d0.getMonth() + 1, 0).getDate();
+  const rows = dailySummary(st.events, m0, nd);
+  const mode = st.calMode || "sleep", today = startOfDay(Date.now());
+  if (mode === "photos") wantCalPhotos(m0, nd);
+  const ph = (st.calPhotos || {})[dayKey(m0)];
+  const sel = new Date(st.histDay);
+  let cells = "";
+  for (let i = 0; i < d0.getDay(); i++) cells += `<div></div>`;
+  rows.forEach((r, i) => {
+    const t = r.day, future = t > today, key = dayKey(t), pics = ph?.[key] || [];
+    let style = "", inner = "";
+    if (mode === "photos") {
+      if (pics.length) style = `background-image:url('${pics[0].thumb}')`;
+      if (pics.length > 1) inner = `<span class="cal-count">${pics.length}</span>`;
+    } else if (!future && r.sleepMin > 0) {
+      const p = Math.min(100, Math.round((r.sleepMin / 960) * 100));
+      style = `background:linear-gradient(to top, var(--wall) ${p}%, transparent ${p}%)`;
+      inner = `${Math.round(r.sleepMin / 60)}h`;
+    }
+    cells += `<button type="button" class="cal-day${t === today ? " today" : ""}${t === st.histDay ? " sel" : ""}${future ? " future" : ""}" data-calday="${t}" ${future ? "disabled" : ""}>
+      <span class="cal-n">${i + 1}</span><span class="cal-dot" style="${style}">${inner}</span></button>`;
+  });
+  const loading = mode === "photos" && !ph;
+  return `<div class="card cal">
+    <div class="cal-head"><div class="cal-big">${sel.getDate()}</div>
+      <div class="cal-wd">${sel.toLocaleDateString([], { weekday: "long" })}</div>
+      <div class="cal-month"><button class="link" id="cal-prev" aria-label="Previous month">‹</button>
+        <span>${d0.toLocaleDateString([], { month: "long", year: "numeric" })}</span>
+        <button class="link" id="cal-next" aria-label="Next month" ${addMonths(m0, 1) > today ? "disabled" : ""}>›</button></div></div>
+    <div class="cal-mode"><button class="chip ${mode === "sleep" ? "on" : ""}" data-calmode="sleep">😴 Sleep</button><button class="chip ${mode === "photos" ? "on" : ""}" data-calmode="photos">📷 Photos</button></div>
+    <div class="cal-grid">${["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"].map((d) => `<div class="cal-dow">${d}</div>`).join("")}${cells}</div>
+    <p class="muted small">${mode === "photos" ? (loading ? "Loading photos…" : "Each circle shows the day's first photo. Tap a day to open it.") : "Each circle fills with the day's total sleep (full at 16 hours). Tap a day to open it."}</p></div>`;
+}
+function wireCalendar(root) {
+  const m0 = st.calMonth ?? monthStart(st.histDay);
+  root.querySelectorAll("[data-calday]").forEach((b) => (b.onclick = () => { st.histDay = +b.dataset.calday; render(); }));
+  root.querySelectorAll("[data-calmode]").forEach((b) => (b.onclick = () => { st.calMode = b.dataset.calmode; render(); }));
+  $("#cal-prev").onclick = () => { st.calMonth = addMonths(m0, -1); render(); };
+  $("#cal-next").onclick = () => { st.calMonth = addMonths(m0, 1); render(); };
+}
+
 function renderHistory() {
   const root = $("#view-history"), a = st.histDay, b = addDays(a, 1);
   if (st.gallery) return renderGallery(root);
   wantPhotos(dayKey(a));
-  if (a < st.since) startSubs(addDays(a, -7));
+  if (st.calMonth == null) st.calMonth = monthStart(a);
+  const needFrom = Math.min(a, st.calMonth);
+  if (needFrom < st.since) startSubs(addDays(needFrom, -7));
   const [r] = dailySummary(st.events, a, 1);
   const evs = st.events.filter((e) => (e.t >= a && e.t < b) || (e.kind === "sleep" && e.t < a && sleepEnd(e) > a)).reverse();
   root.innerHTML = `
+    ${calendarHTML()}
     <div class="daynav"><button class="btn small" id="h-prev">‹ Prev</button>
       <input type="date" id="h-date" value="${dayKey(a)}" style="width:auto">
       <button class="btn small" id="h-next" ${b > Date.now() ? "disabled" : ""}>Next ›</button></div>
     <div class="tiles">
-      <div class="tile"><div class="num">${fmtOz(r.oz)}</div><div class="lbl">oz (${r.feeds} feeds)</div></div>
-      <div class="tile"><div class="num">${fmtDur(r.sleepMin)}</div><div class="lbl">sleep</div></div>
-      <div class="tile"><div class="num">${r.longestIndep ? fmtDur(r.longestIndep) : "–"}</div><div class="lbl">longest on his own</div></div>
+      <div class="tile"><div class="num">${bigNum(fmtOz(r.oz), "oz")}</div><div class="lbl">${r.feeds} feeds</div></div>
+      <div class="tile"><div class="num">${bigDur(r.sleepMin)}</div><div class="lbl">sleep</div></div>
+      <div class="tile"><div class="num">${r.longestIndep ? bigDur(r.longestIndep) : "–"}</div><div class="lbl">longest on his own</div></div>
     </div>
     <div class="card"><h3>${fmtDay(a)}</h3>${stripHTML(a, b)}${legendHTML()}</div>
     <div class="card">${listHTML(evs)}</div>
@@ -407,15 +506,16 @@ function renderHistory() {
     <div class="card"><h3>Download entries</h3>
       <p class="muted">Every feed and sleep logged so far, as a file you can open in Excel or Google Sheets.</p>
       <div class="actions"><button class="btn" id="h-csv">⬇️ Spreadsheet (CSV)</button><button class="btn" id="h-json">⬇️ Full backup (JSON)</button></div></div>`;
-  $("#h-prev").onclick = () => { st.histDay = addDays(a, -1); render(); };
-  $("#h-next").onclick = () => { st.histDay = addDays(a, 1); render(); };
-  $("#h-date").onchange = (e) => { if (e.target.value) { st.histDay = startOfDay(new Date(e.target.value + "T12:00").getTime()); render(); } };
+  $("#h-prev").onclick = () => { st.histDay = addDays(a, -1); st.calMonth = null; render(); };
+  $("#h-next").onclick = () => { st.histDay = addDays(a, 1); st.calMonth = null; render(); };
+  $("#h-date").onchange = (e) => { if (e.target.value) { st.histDay = startOfDay(new Date(e.target.value + "T12:00").getTime()); st.calMonth = null; render(); } };
   const defaultT = Math.min(Date.now(), a + 12 * 3600e3);
   $("#h-feed").onclick = () => feedSheet(null, defaultT);
   $("#h-sleep").onclick = () => sleepSheet({ mode: "past", at: defaultT });
   $("#h-csv").onclick = (ev) => downloadEntries("csv", ev.currentTarget);
   $("#h-json").onclick = (ev) => downloadEntries("json", ev.currentTarget);
   $("#h-gallery").onclick = () => { st.gallery = true; st.galleryList = null; scrollTo(0, 0); render(); };
+  wireCalendar(root);
   wireList(root);
   wirePhotos(root);
 }
@@ -599,10 +699,11 @@ async function photoSheet(files, defaultDay) {
         const t = taken[i] && dayKey(taken[i]) === d ? taken[i] : new Date(d + "T12:00").getTime() + i;
         const data = shrink(img, 1600, 900000), thumb = shrink(img, 360, 45000);
         await S.addPhoto({ day: d, t, caption, by: st.user.email, thumb }, data);
+        st.calPhotos = {};
       }
       previews.forEach((u) => URL.revokeObjectURL(u));
       st.galleryList = null;
-      if (st.view === "history" && !st.gallery && d !== dayKey(st.histDay)) { st.histDay = startOfDay(new Date(d + "T12:00").getTime()); render(); }
+      if (st.view === "history" && !st.gallery && d !== dayKey(st.histDay)) { st.histDay = startOfDay(new Date(d + "T12:00").getTime()); st.calMonth = null; render(); }
       else if (st.gallery) render();
     });
 }
@@ -629,7 +730,7 @@ async function photoViewer(p) {
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
   };
   if (mine) {
-    $("#pv-del").onclick = async () => { if (confirm("Delete this photo for everyone?")) { await S.deletePhoto(p.id); st.galleryList = null; dlg.close(); if (st.gallery) render(); } };
+    $("#pv-del").onclick = async () => { if (confirm("Delete this photo for everyone?")) { await S.deletePhoto(p.id); st.galleryList = null; st.calPhotos = {}; dlg.close(); if (st.gallery) render(); } };
     $("#pv-cap").onclick = async () => { await S.updatePhoto(p.id, { caption: form.elements.caption.value.trim() }); st.galleryList = null; dlg.close(); if (st.gallery) render(); };
   }
   full = await S.getPhotoFull(p.id).catch(() => null);
@@ -648,7 +749,7 @@ async function renderGallery(root) {
   $("#g-list").innerHTML = groups.length ? groups.map((g) => `<div class="card"><div class="plan-head"><h3 style="margin:0">${esc(fmtLongDay(new Date(g.day + "T12:00").getTime()))}</h3>
       <button class="btn small" data-goday="${g.day}">Open day</button></div><div class="pgrid">${g.items.map(thumbBtn).join("")}</div></div>`).join("")
     : `<div class="card"><p class="muted">No photos yet. Add one from Today or from any day here in History.</p></div>`;
-  root.querySelectorAll("[data-goday]").forEach((b) => (b.onclick = () => { st.histDay = startOfDay(new Date(b.dataset.goday + "T12:00").getTime()); st.gallery = false; scrollTo(0, 0); render(); }));
+  root.querySelectorAll("[data-goday]").forEach((b) => (b.onclick = () => { st.histDay = startOfDay(new Date(b.dataset.goday + "T12:00").getTime()); st.gallery = false; st.calMonth = null; scrollTo(0, 0); render(); }));
   wirePhotos(root);
 }
 

@@ -243,6 +243,12 @@ export function subscribePhotosForDay(day, cb, onError) {
   const q = fb.query(fb.collection(fb.db, "families", FAMILY, "photos"), fb.where("day", "==", day));
   return fb.onSnapshot(q, (snap) => cb(byT(snap.docs.map((d) => ({ id: d.id, ...d.data() })))), (err) => onError && onError(err));
 }
+export async function getPhotosRange(fromDay, toDay) {
+  if (DEMO) return byT(demoPh().filter((p) => p.day >= fromDay && p.day <= toDay));
+  const q = fb.query(fb.collection(fb.db, "families", FAMILY, "photos"), fb.where("day", ">=", fromDay), fb.where("day", "<=", toDay));
+  const snap = await fb.getDocs(q);
+  return byT(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+}
 export async function getAllPhotos() {
   if (DEMO) return byT(demoPh()).reverse();
   const snap = await fb.getDocs(fb.query(fb.collection(fb.db, "families", FAMILY, "photos"), fb.orderBy("t", "desc")));
