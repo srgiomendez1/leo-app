@@ -671,7 +671,7 @@ function feedSheet(e = null, at = Date.now()) {
     <div class="field"><label>Ounces</label>
       <div class="chips" style="margin-bottom:.4rem">${[1, 2, 3, 4, 5, 6, 7, 8].map((o) => `<button type="button" class="chip oz" data-oz="${o}">${o}</button>`).join("")}</div>
       <input type="number" name="oz" inputmode="decimal" step="0.25" min="0" max="16" value="${e?.oz ?? ""}" placeholder="e.g. 5.5"></div>
-    <div class="field"><label>Note</label><input name="note" value="${esc(e?.note || "")}" placeholder="e.g. Nutramigen, Cerebelly carrot, spit up"></div>`,
+    <div class="field"><label>Note</label><input name="note" value="${esc(e?.note || "")}" placeholder="e.g. new food, spit up"></div>`,
     async (f) => {
       const data = { kind: "feed", t: fromInput(f.t.value), food: f.food.value || "formula", oz: f.oz.value === "" ? null : +f.oz.value, note: f.note.value.trim() };
       if (e) await S.updateEvent(e.id, data); else await S.addEvent({ ...data, by: st.user.email });
