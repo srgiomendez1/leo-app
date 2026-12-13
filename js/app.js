@@ -3,7 +3,7 @@ import {
   PLACES, PLACE_ORDER, FOODS, FOOD_ORDER, MIN, startOfDay, addDays, dayKey,
   fmtDur, fmtTime, fmtDay, fmtOz, sleepEnd, independentStretches, dailySummary, avg,
 } from "./stats.js";
-import { DEFAULT_PLAN } from "./plan-default.js";
+import { DEFAULT_PLAN, isOldStarter } from "./plan-default.js";
 
 const $ = (s, r = document) => r.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -70,7 +70,7 @@ function startSubs(since) {
   st.since = since;
   st.unsub = S.subscribeEvents(since, (list) => { st.events = list; render(); }, onDataError);
   if (!st.unsubPlan) {
-    st.unsubPlan = S.subscribePlan((p) => { st.plan = p || DEFAULT_PLAN; render(); }, onDataError);
+    st.unsubPlan = S.subscribePlan((p) => { st.plan = !p || isOldStarter(p) ? DEFAULT_PLAN : p; render(); }, onDataError);
     st.unsubPhoto = S.subscribePhoto(showPhoto, onDataError);
     st.unsubFb = S.subscribeFeedback((l) => { st.feedback = l; if (st.view === "feedback") render(); }, onDataError);
     st.unsubInfo = S.subscribeInfo((d) => { st.info = d; if (st.view === "info" && !st.editingInfo) render(); }, onDataError);
@@ -242,7 +242,7 @@ function renderPlan() {
   const kindLbl = { feed: "feed", nap: "nap", bed: "bedtime", night: "night", other: "" };
   root.innerHTML = `
     <div class="card"><div class="plan-head"><div><h2>${esc(p.title || "Leo's day")}</h2>
-      <div class="muted">${p.effective ? "Starting " + esc(p.effective) + " · " : ""}${p.updatedAt ? "updated " + fmtDay(p.updatedAt) + (p.updatedBy ? " by " + esc(nameOf(p.updatedBy)) : "") : "starter plan"}</div></div>
+      <div class="muted">${p.effective ? "Starting " + esc(p.effective) + " · " : ""}${p.updatedAt ? "updated " + fmtDay(p.updatedAt) + (p.updatedBy ? " by " + esc(nameOf(p.updatedBy)) : "") : "from the sleep plan on the Info tab"}</div></div>
       <div class="no-print" style="display:flex;gap:.4rem"><button class="btn small" id="p-edit">Edit</button><button class="btn small primary" id="p-print">Print</button></div></div>
       <table class="plan-table">${items.map((it, i) => `<tr class="${i < currentIdx ? "past" : i === currentIdx ? "current" : ""}">
         <td class="time">${esc(fmtHHMM(it.time))}</td>

@@ -1,31 +1,31 @@
-// Starter plan shown until someone saves a plan in the app (Plan > Edit).
-// It's a placeholder rhythm for a 6-month-old; replace it with the family's
-// sleep plan before Dec 23.
+// Plan shown until someone saves a plan in the app (Plan > Edit).
+// Times follow the family's sleep plan (full plan on the Info tab).
 export const DEFAULT_PLAN = {
-  title: "Leo's day (starter, replace with our sleep plan)",
+  title: "Leo's day (sleep plan)",
   effective: "",
   items: [
-    { time: "07:00", kind: "feed", what: "Wake up and feed", details: "Open the curtains, start the day in daylight." },
-    { time: "08:45", kind: "nap", what: "Nap 1", details: "Short wind-down, then down in the crib or bassinet." },
-    { time: "10:30", kind: "feed", what: "Feed", details: "" },
-    { time: "12:00", kind: "nap", what: "Nap 2", details: "" },
-    { time: "13:30", kind: "feed", what: "Feed and solids", details: "Cerebelly or other solids." },
-    { time: "15:30", kind: "nap", what: "Nap 3 (short)", details: "" },
-    { time: "17:00", kind: "feed", what: "Feed", details: "" },
-    { time: "18:30", kind: "bed", what: "Bedtime routine", details: "Bath, pajamas, last bottle, song, lights low." },
-    { time: "19:15", kind: "bed", what: "In the crib", details: "Log when he falls asleep and where." },
+    { time: "06:00", kind: "feed", what: "Day starts: lights on, feed", details: "Before 6 AM counts as night." },
+    { time: "08:15", kind: "nap", what: "Nap 1", details: "Up to 1.5 hours. Into the crib awake." },
+    { time: "12:00", kind: "nap", what: "Nap 2", details: "Up to 1.5 hours." },
+    { time: "15:45", kind: "nap", what: "Nap 3 (short)", details: "Wake him by 4:30." },
+    { time: "17:45", kind: "bed", what: "Bedtime routine", details: "Feed in a lit room, diaper, sleep sack, dim light, same song, same goodnight phrase." },
+    { time: "18:30", kind: "bed", what: "In the crib, awake, lights out", details: "Leave the room. Use the check-in timer and log it." },
     { time: "23:00", kind: "night", what: "Night wake-ups", details: "Log each one: time, what helped, where he went back to sleep." },
   ],
   dos: [
     "Put him down on his back, in the crib or bassinet.",
     "Keep the crib bare: firm mattress and fitted sheet only.",
+    "Same routine, same order, whoever puts him down.",
+    "Into the crib awake, then leave the room.",
     "Log every feed and sleep, even short ones, so the trends are right.",
-    "Same bedtime routine, same order, every night.",
   ],
   donts: [
     "Don't fall asleep with him on a sofa or armchair.",
     "If he's asleep on you and you're getting drowsy, move him to his crib or bassinet.",
     "No pillows, blankets, bumpers or toys in the crib.",
   ],
-  notes: "This is a starter plan. Edit it (Plan > Edit) once we settle the sleep plan for the Dec 23 week.",
+  notes: "Times come from the sleep plan on the Info tab. Awake stretches of about 2 to 2.5 hours; let the logs move it. Daytime feeds aren't fixed, so add them here (Edit) if you want them on the printout.",
 };
+
+// Plans saved from the old starter keep showing the new times until someone edits them.
+export const isOldStarter = (p) => !!p && /^Leo's day \(starter/.test(p.title || "");
