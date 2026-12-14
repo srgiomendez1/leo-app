@@ -65,7 +65,8 @@ export async function signOut() {
 
 // ---------- events (feeds + sleeps) ----------
 // feed:  { kind:"feed", t, oz, food, note, by }
-// sleep: { kind:"sleep", t (=start), end|null, place, note, learning:{on,checks,minutesToSleep,outcome}, by }
+// sleep: { kind:"sleep", t (=fell asleep), downAt (=put down, optional), end|null, place, note, learning:{on,checks,minutesToSleep,outcome}, by, putDownBy }
+// diaper: { kind:"diaper", t, diaper:"wet"|"soiled"|"both", note, by }
 const LS_EV = "leo.demo.events";
 const LS_PLAN = "leo.demo.plan";
 const demoSubs = new Set();
@@ -336,6 +337,7 @@ function sampleEvents() {
       const t = base + h * H + rnd(-20, 20) * M;
       if (t > Date.now()) continue;
       out.push({ id: id(), kind: "feed", t, oz: [5, 5.5, 6, 6.5][Math.floor(rnd(0, 4))], food: "formula", by: "demo" });
+      if (t + 15 * M < Date.now()) out.push({ id: id(), kind: "diaper", t: t + 15 * M, diaper: h === 10 || h === 16 ? (Math.random() < 0.5 ? "both" : "soiled") : "wet", by: WHO[Math.floor(rnd(0, 3))] });
     }
     if (base + 13 * H < Date.now())
       out.push({ id: id(), kind: "feed", t: base + 12.5 * H, oz: 2, food: "solids", note: "Cerebelly", by: "demo" });
@@ -355,6 +357,7 @@ function sampleEvents() {
     if (nt + indep * M < Date.now()) {
       out.push({
         id: id(), kind: "sleep", t: nt, end: nt + indep * M, place: "nursery_crib", by: "demo", putDownBy: WHO[Math.floor(rnd(0, 3))],
+        downAt: nt - Math.round(rnd(3, 15)) * M,
         learning: d < 5 ? { on: true, checks: Math.round(rnd(0, 3)), minutesToSleep: Math.round(rnd(10, 30)), outcome: "own" } : undefined,
       });
       const t2 = nt + indep * M + 10 * M;

@@ -120,6 +120,7 @@ const fromInput = (s) => (s ? new Date(s).getTime() : null);
 
 function evIcon(e) {
   if (e.kind === "feed") return { formula: "🍼", breast: "🤱", solids: "🥣", other: "🍽️" }[e.food] || "🍼";
+  if (e.kind === "diaper") return e.diaper === "wet" ? "💧" : "💩";
   return PLACES[e.place]?.indep ? "🛏️" : "🤗";
 }
 function evLine(e) {
@@ -127,13 +128,16 @@ function evLine(e) {
     const what = FOODS[e.food]?.label || "Feed";
     return { main: `${e.oz ? fmtOz(e.oz) + " oz " : ""}${what}`, sub: e.note || "" };
   }
+  if (e.kind === "diaper") return { main: `Diaper: ${DIAPER_LABEL[e.diaper] || "changed"}`, sub: e.note || "" };
   const dur = fmtDur((sleepEnd(e) - e.t) / MIN);
   const l = e.learning?.on
     ? ` · sleep learning: ${e.learning.checks ?? 0} check-ins, ${e.learning.minutesToSleep ?? "?"} min to sleep`
     : "";
+  const s = settleOf(e);
+  const down = s == null ? "" : `put down ${fmtTime(e.downAt)}, asleep ${s ? `after ${s} min` : "right away"}`;
   return {
     main: `${e.end == null ? "Sleeping" : "Slept"} ${dur} · ${PLACES[e.place]?.short || e.place}`,
-    sub: (e.note || "") + l,
+    sub: [e.note, down].filter(Boolean).join(" · ") + l,
   };
 }
 function listHTML(evs) {
@@ -149,7 +153,7 @@ function wireList(root) {
   root.querySelectorAll(".list li[data-id]").forEach((li) => {
     li.onclick = () => {
       const e = st.events.find((x) => x.id === li.dataset.id);
-      if (e) e.kind === "feed" ? feedSheet(e) : sleepSheet({ event: e });
+      if (e) e.kind === "feed" ? feedSheet(e) : e.kind === "diaper" ? diaperSheet(e) : sleepSheet({ event: e });
     };
   });
 }
@@ -209,7 +213,7 @@ function gaugeHTML(mins, fromT) {
       ${ticks}
       <line x1="${cx}" y1="${cy}" x2="${nx}" y2="${ny}" class="g-needle"/>
       <circle cx="${cx}" cy="${cy}" r="6" class="g-hub"/>
-      <text x="${cx}" y="${cy + 44}" class="g-big">${fmtDur(mins).replace("h ", " hr ").replace(/m$/, " min")}</text>
+      <text x="${cx}" y="${cy + 44}" class="g-big">${mins >= 60 ? fmtDur(mins) : fmtDur(mins).replace(/m$/, " min")}</text>
       <text x="${cx}" y="${cy + 64}" class="g-sub">awake</text>
     </svg><div class="g-cap">${esc(cap)}</div></div>`;
 }
@@ -223,7 +227,7 @@ function renderToday() {
     const mins = (now - open.t) / MIN;
     status = `<div class="card"><div class="status"><div class="big-emoji">${PLACES[open.place]?.indep ? "😴" : "🤗"}</div><div>
       <div class="what">Sleeping</div><div class="bignum">${bigDur(mins)}</div>
-      <div class="muted">Since ${fmtTime(open.t)} · ${esc(PLACES[open.place]?.label)}${open.learning?.on ? " · sleep learning" : ""}</div></div></div>
+      <div class="muted">Since ${fmtTime(open.t)}${open.downAt ? ` (put down ${fmtTime(open.downAt)})` : ""} · ${esc(PLACES[open.place]?.label)}${open.learning?.on ? " · sleep learning" : ""}</div></div></div>
       <div class="status-actions"><button class="btn teal big" id="b-wake">Woke up</button><button class="btn big" id="b-move">Moved him</button></div></div>`;
   } else {
     const lastSleep = lastOf("sleep");
@@ -249,13 +253,15 @@ function renderToday() {
     <div class="actions">
       <button class="btn primary" id="b-feed">🍼 Log feed</button>
       ${open ? `<button class="btn" id="b-past">➕ Past sleep</button>` : `<button class="btn teal" id="b-sleep">😴 Start sleep</button>`}
-      ${open ? "" : `<button class="btn wide" id="b-past">➕ Add a past sleep</button>`}
+      <button class="btn ${open ? "wide" : ""}" id="b-diaper">🧷 Diaper</button>
+      ${open ? "" : `<button class="btn" id="b-past">➕ Past sleep</button>`}
     </div>
     <div class="tiles">
       <div class="tile"><div class="num">${bigNum(fmtOz(r.oz), "oz")}</div><div class="lbl">today · ${r.feeds} feeds</div></div>
       <div class="tile"><div class="num">${bigDur(r.sleepMin)}</div><div class="lbl">sleep today</div></div>
       <div class="tile"><div class="num">${r.longestIndep ? bigDur(r.longestIndep) : "–"}</div><div class="lbl">longest on his own</div></div>
     </div>
+    ${diaperLineHTML(r, lastOf("diaper"))}
     ${leaderboardHTML(now)}
     ${next ? `<div class="card next"><h3>Next on the plan · ${next.when}</h3><div class="what" style="font-weight:700">${esc(next.item.what)}</div>
       ${next.item.details ? `<div class="muted">${esc(next.item.details)}</div>` : ""}
@@ -265,6 +271,7 @@ function renderToday() {
     ${photosHTML(dayKey(now))}`;
 
   $("#b-feed").onclick = () => feedSheet();
+  $("#b-diaper").onclick = () => diaperSheet();
   $("#b-sleep") && ($("#b-sleep").onclick = () => sleepSheet({ mode: "start" }));
   root.querySelectorAll("#b-past").forEach((b) => (b.onclick = () => sleepSheet({ mode: "past" })));
   $("#b-wake") && ($("#b-wake").onclick = () => sleepSheet({ event: open, mode: "wake" }));
@@ -384,6 +391,8 @@ function renderTrends() {
       <p class="muted">Crib, bassinet or nursery crib, back to back moves counted as one stretch.</p></div>
     <div class="card"><h3>Sleep by place (hours a day)</h3><div class="chart-box"><canvas id="c-sleep"></canvas></div></div>
     <div class="card"><h3>Ounces a day by type</h3><div class="chart-box"><canvas id="c-oz"></canvas></div></div>
+    <div class="card"><h3>Diapers a day</h3><div class="chart-box"><canvas id="c-diaper"></canvas></div>
+      <p class="muted">A change that was both wet and soiled counts in both bars.</p></div>
     <div class="card"><h3>Sleep learning attempts</h3>${attempts.length
       ? `<div class="chart-box"><canvas id="c-learn"></canvas></div>`
       : `<p class="muted">None logged yet. Turn on "Sleep learning attempt" when you put him down.</p>`}</div>
@@ -416,13 +425,21 @@ function drawCharts(rows, attempts) {
     data: { labels, datasets: FOOD_ORDER.map((f) => ({ label: FOODS[f].label, data: rows.map((r) => +r.ozBy[f].toFixed(1)), backgroundColor: FOODS[f].color })) },
     options: stacked,
   }));
+  st.charts.push(new Chart($("#c-diaper"), {
+    type: "bar",
+    data: { labels, datasets: [
+      { label: "Wet", data: rows.map((r) => r.wet), backgroundColor: "#8fb3cf" },
+      { label: "Soiled", data: rows.map((r) => r.soiled), backgroundColor: "#b08a5a" },
+    ] },
+    options: { ...base, scales: { x: { grid: { display: false } }, y: { beginAtZero: true, ticks: { precision: 0 } } } },
+  }));
   if (attempts.length) {
     st.charts.push(new Chart($("#c-learn"), {
       type: "bar",
       data: {
         labels: attempts.map((e) => `${new Date(e.t).getMonth() + 1}/${new Date(e.t).getDate()} ${fmtTime(e.t)}`),
         datasets: [
-          { label: "Minutes to fall asleep", data: attempts.map((e) => e.learning.minutesToSleep ?? null), backgroundColor: "#8fb3cf" },
+          { label: "Minutes to fall asleep", data: attempts.map((e) => e.learning.minutesToSleep ?? settleOf(e)), backgroundColor: "#8fb3cf" },
           { label: "Check-ins", data: attempts.map((e) => e.learning.checks ?? null), backgroundColor: "#d9a066" },
           { label: "Then slept (min)", data: attempts.map((e) => e.end ? Math.round((e.end - e.t) / MIN) : null), backgroundColor: "#0076b6" },
         ],
@@ -510,13 +527,14 @@ function renderHistory() {
       <div class="tile"><div class="num">${bigDur(r.sleepMin)}</div><div class="lbl">sleep</div></div>
       <div class="tile"><div class="num">${r.longestIndep ? bigDur(r.longestIndep) : "–"}</div><div class="lbl">longest on his own</div></div>
     </div>
+    ${diaperLineHTML(r)}
     <div class="card"><h3>${fmtDay(a)}</h3>${stripHTML(a, b)}${legendHTML()}</div>
     <div class="card">${listHTML(evs)}</div>
-    <div class="actions"><button class="btn" id="h-feed">➕ Add feed</button><button class="btn" id="h-sleep">➕ Add sleep</button></div>
+    <div class="actions"><button class="btn" id="h-feed">➕ Add feed</button><button class="btn" id="h-sleep">➕ Add sleep</button><button class="btn wide" id="h-diaper">➕ Add diaper</button></div>
     ${photosHTML(dayKey(a))}
     <button class="btn big" id="h-gallery" style="margin-bottom:.9rem">🖼️ All photos, newest first</button>
     <div class="card"><h3>Download entries</h3>
-      <p class="muted">Every feed and sleep logged so far, as a file you can open in Excel or Google Sheets.</p>
+      <p class="muted">Every feed, sleep and diaper logged so far, as a file you can open in Excel or Google Sheets.</p>
       <div class="actions"><button class="btn" id="h-csv">⬇️ Spreadsheet (CSV)</button><button class="btn" id="h-json">⬇️ Full backup (JSON)</button></div></div>`;
   $("#h-prev").onclick = () => { st.histDay = addDays(a, -1); st.calMonth = null; render(); };
   $("#h-next").onclick = () => { st.histDay = addDays(a, 1); st.calMonth = null; render(); };
@@ -524,6 +542,7 @@ function renderHistory() {
   const defaultT = Math.min(Date.now(), a + 12 * 3600e3);
   $("#h-feed").onclick = () => feedSheet(null, defaultT);
   $("#h-sleep").onclick = () => sleepSheet({ mode: "past", at: defaultT });
+  $("#h-diaper").onclick = () => diaperSheet(null, defaultT);
   $("#h-csv").onclick = (ev) => downloadEntries("csv", ev.currentTarget);
   $("#h-json").onclick = (ev) => downloadEntries("json", ev.currentTarget);
   $("#h-gallery").onclick = () => { st.gallery = true; st.galleryList = null; scrollTo(0, 0); render(); };
@@ -542,20 +561,22 @@ const csvCell = (v) => {
   return /[",\n\r]/.test(s) || /^[=+\-@]/.test(s) ? `"${(/^[=+\-@]/.test(s) ? "'" : "") + s.replace(/"/g, '""')}"` : s;
 };
 export function entriesToCSV(events) {
-  const head = ["Type", "Date", "Start", "End", "Minutes", "Ounces", "Food", "Place", "On his own",
-    "Sleep learning", "Check-ins", "Minutes to fall asleep", "Outcome", "Note", "Logged by"];
+  const head = ["Type", "Date", "Start", "End", "Minutes", "Ounces", "Food", "Diaper", "Place", "On his own", "Put down",
+    "Minutes to fall asleep", "Sleep learning", "Check-ins", "Outcome", "Note", "Logged by", "Put down by"];
   const rows = events.map((e) => {
     const by = nameOf(e.by);
-    if (e.kind === "feed") {
-      return ["Feed", xDate(e.t), xTime(e.t), "", "", e.oz ?? "", FOODS[e.food]?.label || e.food || "",
-        "", "", "", "", "", "", e.note || "", by];
-    }
+    if (e.kind === "feed") return ["Feed", xDate(e.t), xTime(e.t), "", "", e.oz ?? "", FOODS[e.food]?.label || e.food || "",
+      "", "", "", "", "", "", "", "", e.note || "", by, ""];
+    if (e.kind === "diaper") return ["Diaper", xDate(e.t), xTime(e.t), "", "", "", "", DIAPER_LABEL[e.diaper] || e.diaper || "",
+      "", "", "", "", "", "", "", e.note || "", by, ""];
     const L = e.learning || {};
     const end = e.end == null ? null : e.end;
+    const settle = L.on && L.minutesToSleep != null ? L.minutesToSleep : settleOf(e);
     return ["Sleep", xDate(e.t), xTime(e.t), end == null ? "still asleep" : xTime(end),
-      end == null ? "" : Math.round((end - e.t) / MIN), "", "", PLACES[e.place]?.label || e.place || "",
-      PLACES[e.place]?.indep ? "yes" : "no", L.on ? "yes" : "", L.on ? (L.checks ?? "") : "",
-      L.on ? (L.minutesToSleep ?? "") : "", L.on ? (Object.fromEntries(OUTCOMES)[L.outcome] || L.outcome || "") : "", e.note || "", by];
+      end == null ? "" : Math.round((end - e.t) / MIN), "", "", "", PLACES[e.place]?.label || e.place || "",
+      PLACES[e.place]?.indep ? "yes" : "no", e.downAt ? xTime(e.downAt) : "", settle ?? "",
+      L.on ? "yes" : "", L.on ? (L.checks ?? "") : "", L.on ? (Object.fromEntries(OUTCOMES)[L.outcome] || L.outcome || "") : "",
+      e.note || "", by, e.putDownBy ? nameOf(e.putDownBy) : ""];
   });
   return [head, ...rows].map((r) => r.map(csvCell).join(",")).join("\r\n") + "\r\n";
 }
@@ -1108,15 +1129,57 @@ function feedSheet(e = null, at = Date.now()) {
     <div class="field"><label>When</label><input type="datetime-local" name="t" value="${toInput(e?.t ?? at)}" required></div>
     <div class="field"><span class="lab">Type</span>${chipsHTML("food", FOOD_ORDER.map((f) => [f, FOODS[f].label]), food)}</div>
     <div class="field"><label>Ounces</label>
-      <div class="chips" style="margin-bottom:.4rem">${[1, 2, 3, 4, 5, 6, 7, 8].map((o) => `<button type="button" class="chip oz" data-oz="${o}">${o}</button>`).join("")}</div>
-      <input type="number" name="oz" inputmode="decimal" step="0.25" min="0" max="16" value="${e?.oz ?? ""}" placeholder="e.g. 5.5"></div>
+      <div class="chips" style="margin-bottom:.4rem">${[1, 2, 3, 4, 5, 6, 7, 8].map((o) => `<button type="button" class="chip oz" data-oz="${o}">${o}</button>`).join("")}<button type="button" class="chip half" title="Add half an ounce">+½</button></div>
+      <input type="number" name="oz" inputmode="decimal" step="any" min="0" max="16" value="${e?.oz ?? ""}" placeholder="Tap a number, or type one like 3.5"></div>
     <div class="field"><label>Note</label><input name="note" value="${esc(e?.note || "")}" placeholder="e.g. new food, spit up"></div>`,
     async (f) => {
       const data = { kind: "feed", t: fromInput(f.t.value), food: f.food.value || "formula", oz: f.oz.value === "" ? null : +f.oz.value, note: f.note.value.trim() };
       if (e) await S.updateEvent(e.id, data); else await S.addEvent({ ...data, by: st.user.email });
     },
     e ? () => S.deleteEvent(e.id) : null);
-  form.querySelectorAll(".chip.oz").forEach((c) => (c.onclick = () => (form.elements.oz.value = c.dataset.oz)));
+  wireOz();
+}
+// Ounce chips: the picked number turns black. A typed amount like 3.3 lights up the nearest chip;
+// x.5 lights up x and "+½".
+function wireOz() {
+  const inp = form.elements.oz, chips = form.querySelectorAll(".chip.oz"), half = form.querySelector(".chip.half");
+  const val = () => parseFloat(String(inp.value).replace(",", "."));
+  const paint = () => {
+    const v = val(), ok = isFinite(v) && v > 0;
+    const isHalf = ok && Math.abs(v - Math.floor(v) - 0.5) < 1e-6;
+    const near = !ok ? null : isHalf ? Math.floor(v) : Math.min(8, Math.max(1, Math.round(v)));
+    chips.forEach((c) => c.classList.toggle("on", +c.dataset.oz === near));
+    half.classList.toggle("on", isHalf);
+  };
+  chips.forEach((c) => (c.onclick = () => { inp.value = +c.dataset.oz + (half.classList.contains("on") ? 0.5 : 0); paint(); }));
+  half.onclick = () => {
+    const v = isFinite(val()) ? val() : 0;
+    inp.value = half.classList.contains("on") ? Math.floor(v) || "" : Math.floor(v) + 0.5;
+    paint();
+  };
+  inp.addEventListener("input", paint);
+  paint();
+}
+
+const DIAPERS = [["wet", "💧 Wet"], ["soiled", "💩 Soiled"], ["both", "💧💩 Both"]];
+const DIAPER_LABEL = { wet: "wet", soiled: "soiled", both: "wet and soiled" };
+function diaperLineHTML(r, last = null) {
+  if (!r.diapers && !last) return "";
+  return `<div class="diaper-line">🧷 <b>${r.diapers}</b> diaper${r.diapers === 1 ? "" : "s"} · 💧 ${r.wet} wet · 💩 ${r.soiled} soiled${
+    last ? ` <span class="muted">· last one ${Date.now() - last.t < MIN ? "just now" : fmtDur((Date.now() - last.t) / MIN) + " ago"}</span>` : ""}</div>`;
+}
+function diaperSheet(e = null, at = Date.now()) {
+  openSheet(`
+    <h2>${e ? "Edit diaper" : "Diaper change"}</h2>
+    <div class="field"><span class="lab">What was in it</span>${chipsHTML("diaper", DIAPERS, e?.diaper || "wet")}</div>
+    <div class="field"><label>When</label><input type="datetime-local" name="t" value="${toInput(e?.t ?? at)}" required></div>
+    <div class="field"><label>Note</label><input name="note" value="${esc(e?.note || "")}" placeholder="e.g. rash, color, blowout"></div>`,
+    async (f) => {
+      const data = { kind: "diaper", t: fromInput(f.t.value), diaper: f.diaper.value || "wet", note: f.note.value.trim() };
+      if (data.t > Date.now() + 5 * MIN) { alert("That time is in the future."); return false; }
+      if (e) await S.updateEvent(e.id, data); else await S.addEvent({ ...data, by: st.user.email });
+    },
+    e ? () => S.deleteEvent(e.id) : null);
 }
 
 const OUTCOMES = [["own", "Fell asleep on his own"], ["helped", "Needed help (held or fed)"], ["stopped", "We stopped the attempt"]];
@@ -1132,9 +1195,12 @@ function sleepSheet({ event: e = null, mode = null, at = Date.now() } = {}) {
   openSheet(`
     <h2>${title}</h2>
     <div class="field"><span class="lab">Where</span>${chipsHTML("place", PLACE_ORDER.map((p) => [p, PLACES[p].label]), e?.place || lastPlace || "nursery_crib")}</div>
-    <div class="row2"><div class="field"><label>Fell asleep</label><input type="datetime-local" name="t" value="${toInput(startT)}" required></div>
-      <div class="field" ${mode === "start" ? "hidden" : ""}><label>Woke up</label><input type="datetime-local" name="end" value="${endT ? toInput(endT) : ""}" ${mode === "wake" || mode === "past" ? "required" : ""}>
-      ${mode === "start" || mode === "wake" ? "" : `<div class="muted">Leave empty if he's still asleep.</div>`}</div></div>
+    <div class="row2"><div class="field"><label>Put down <span class="muted">(optional)</span></label><input type="datetime-local" name="down" value="${e?.downAt ? toInput(e.downAt) : ""}"></div>
+      <div class="field"><label>Fell asleep</label><input type="datetime-local" name="t" value="${toInput(startT)}" required></div></div>
+    <div class="field"><span class="lab">Took to fall asleep</span><div class="chips settle">${SETTLE.map(([m, l]) => `<button type="button" class="chip" data-m="${m}">${l}</button>`).join("")}</div>
+      <div class="muted small" id="settle-note"></div></div>
+    <div class="field" ${mode === "start" ? "hidden" : ""}><label>Woke up</label><input type="datetime-local" name="end" value="${endT ? toInput(endT) : ""}" ${mode === "wake" || mode === "past" ? "required" : ""}>
+      ${mode === "start" || mode === "wake" ? "" : `<div class="muted">Leave empty if he's still asleep.</div>`}</div>
     <div class="field"><span class="lab">Put down by</span>${chipsHTML("pdb", peopleOptions(), lc(e ? creditOf(e) : st.user.email))}</div>
     <label class="toggle"><input type="checkbox" name="lon" ${learnOn ? "checked" : ""}> Sleep learning attempt (put down awake, timed check-ins)</label>
     <div class="box" id="learn" ${learnOn ? "" : "hidden"}>
@@ -1146,6 +1212,7 @@ function sleepSheet({ event: e = null, mode = null, at = Date.now() } = {}) {
     async (f) => {
       const data = {
         kind: "sleep", place: f.place.value, t: fromInput(f.t.value), end: fromInput(f.end.value), note: f.note.value.trim(),
+        downAt: fromInput(f.down.value),
         putDownBy: f.pdb.value || lc(st.user.email),
         learning: f.lon.checked ? {
           on: true, checks: f.checks.value === "" ? null : +f.checks.value,
@@ -1153,6 +1220,8 @@ function sleepSheet({ event: e = null, mode = null, at = Date.now() } = {}) {
         } : { on: false },
       };
       if (data.end != null && data.end <= data.t) { alert("Wake-up time has to be after the fall-asleep time."); return false; }
+      if (data.downAt != null && data.downAt > data.t) { alert("Put down has to be at or before the time he fell asleep."); return false; }
+      if (data.downAt != null && data.t - data.downAt > 3 * 3600e3) { alert("Put down is more than 3 hours before he fell asleep. Check the times."); return false; }
       if (Math.max(data.t, data.end ?? 0) > Date.now() + 5 * MIN) { alert("That time is in the future."); return false; }
       if (data.end == null && openSleep() && openSleep().id !== e?.id) {
         alert("Another sleep is still open. End that one first (Woke up or Moved him)."); return false;
@@ -1160,7 +1229,37 @@ function sleepSheet({ event: e = null, mode = null, at = Date.now() } = {}) {
       if (e) await S.updateEvent(e.id, data); else await S.addEvent({ ...data, by: st.user.email });
     },
     e ? () => S.deleteEvent(e.id) : null);
-  form.elements.lon.onchange = () => ($("#learn").hidden = !form.elements.lon.checked);
+  form.elements.lon.onchange = () => { $("#learn").hidden = !form.elements.lon.checked; syncSettle(); };
+  wireSettle(L);
+}
+
+// Put down vs fell asleep. The chips keep "Fell asleep" fixed and set "Put down" that many minutes earlier,
+// so the sleep's length doesn't change. The gap fills "Minutes to fall asleep" for sleep learning attempts
+// unless someone typed their own number there.
+const SETTLE = [[0, "Right away"], [5, "5 min"], [10, "10 min"], [15, "15 min"], [20, "20 min"], [30, "30 min"]];
+const settleOf = (e) => (e?.downAt != null && e.t != null && e.downAt <= e.t ? Math.round((e.t - e.downAt) / MIN) : null);
+let syncSettle = () => {};
+function wireSettle(L) {
+  const f = form.elements, chips = form.querySelectorAll(".settle .chip"), note = $("#settle-note");
+  const gap = () => { const d = fromInput(f.down.value), t = fromInput(f.t.value); return d != null && t != null ? Math.round((t - d) / MIN) : null; };
+  f.mts.dataset.auto = L.minutesToSleep == null || L.minutesToSleep === gap() ? "1" : "0";
+  f.mts.addEventListener("input", () => (f.mts.dataset.auto = "0"));
+  syncSettle = () => {
+    const g = gap();
+    const near = g == null || g < 0 ? null : SETTLE.reduce((b, [m]) => (Math.abs(m - g) < Math.abs(b - g) ? m : b), 0);
+    chips.forEach((c) => c.classList.toggle("on", +c.dataset.m === near));
+    note.textContent = g == null ? "Tap one to fill in the put-down time." : g < 0 ? "Put down is after he fell asleep. Check the times." : `${g} min from put down to asleep.`;
+    if (g != null && g >= 0 && f.mts.dataset.auto === "1") f.mts.value = g;
+  };
+  chips.forEach((c) => (c.onclick = () => {
+    const t = fromInput(f.t.value);
+    if (t == null) return;
+    f.down.value = toInput(t - +c.dataset.m * MIN);
+    syncSettle();
+  }));
+  f.down.addEventListener("input", syncSettle);
+  f.t.addEventListener("input", syncSettle);
+  syncSettle();
 }
 
 function moveSheet(e) {

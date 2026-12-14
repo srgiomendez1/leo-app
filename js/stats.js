@@ -73,7 +73,7 @@ export function dailySummary(events, from, days, now = Date.now()) {
   const stretches = independentStretches(events, now);
   for (let i = 0; i < days; i++) {
     const a = addDays(from, i), b = addDays(from, i + 1);
-    const r = { day: a, oz: 0, ozBy: {}, feeds: 0, sleepMin: 0, sleepBy: {}, longestIndep: 0, attempts: [] };
+    const r = { day: a, oz: 0, ozBy: {}, feeds: 0, sleepMin: 0, sleepBy: {}, longestIndep: 0, attempts: [], diapers: 0, wet: 0, soiled: 0 };
     FOOD_ORDER.forEach((f) => (r.ozBy[f] = 0));
     PLACE_ORDER.forEach((p) => (r.sleepBy[p] = 0));
     for (const e of events) {
@@ -81,6 +81,10 @@ export function dailySummary(events, from, days, now = Date.now()) {
         r.feeds++;
         r.oz += +e.oz || 0;
         r.ozBy[e.food in r.ozBy ? e.food : "other"] += +e.oz || 0;
+      } else if (e.kind === "diaper" && e.t >= a && e.t < b) {
+        r.diapers++;
+        if (e.diaper !== "soiled") r.wet++;
+        if (e.diaper !== "wet") r.soiled++;
       } else if (e.kind === "sleep") {
         const m = overlapMin(e, a, b, now);
         if (m > 0) {
