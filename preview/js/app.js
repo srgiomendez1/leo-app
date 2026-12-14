@@ -213,7 +213,7 @@ function gaugeHTML(mins, fromT) {
       ${ticks}
       <line x1="${cx}" y1="${cy}" x2="${nx}" y2="${ny}" class="g-needle"/>
       <circle cx="${cx}" cy="${cy}" r="6" class="g-hub"/>
-      <text x="${cx}" y="${cy + 44}" class="g-big">${fmtDur(mins).replace("h ", " hr ").replace(/m$/, " min")}</text>
+      <text x="${cx}" y="${cy + 44}" class="g-big">${mins >= 60 ? fmtDur(mins) : fmtDur(mins).replace(/m$/, " min")}</text>
       <text x="${cx}" y="${cy + 64}" class="g-sub">awake</text>
     </svg><div class="g-cap">${esc(cap)}</div></div>`;
 }

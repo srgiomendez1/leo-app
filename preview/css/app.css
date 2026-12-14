@@ -301,3 +301,11 @@ details.fold[open] > summary { border-bottom: 1px solid var(--line); background:
 .diaper-line b { font-size: 1.1rem; }
 .chip.half { font-weight: 700; }
 .settle .chip { padding: .4rem .7rem; }
+/* keep the sheet inside the screen on narrow phones */
+dialog { max-width: min(560px, 100vw); overflow-x: hidden; }
+#sheet-form { grid-template-columns: minmax(0, 1fr); }
+#sheet-form > *, .row2 > * { min-width: 0; }
+.row2 { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+#sheet-form input { min-width: 0; max-width: 100%; }
+#sheet-form input[type="datetime-local"] { font-size: .95rem; padding-left: .5rem; padding-right: .4rem; }
+.toggle { align-items: flex-start; }
