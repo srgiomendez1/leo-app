@@ -267,3 +267,31 @@ details.fold[open] > summary { border-bottom: 1px solid var(--line); background:
 .cal-day.future .cal-dot { opacity: .4; }
 .cal-count { position: absolute; right: -4px; top: -4px; background: var(--black); color: #fff; border-radius: 999px; font-size: .55rem; padding: 0 .3rem; line-height: 1.4; }
 .cal .muted.small { margin: .6rem 0 0; }
+
+/* profiles + crib leaderboard */
+.who-btn { border: 0; background: none; font: inherit; color: inherit; padding: 0; cursor: pointer; display: inline-flex; align-items: center; gap: .3rem; font-weight: 600; }
+.av { display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; background: var(--wall); color: var(--black); font-weight: 700; flex: none; object-fit: cover; border: 2px solid var(--card); box-shadow: 0 0 0 1px var(--line); line-height: 1; font-size: 1rem; vertical-align: middle; }
+.av.emo { background: #eef2f7; font-size: 1.15rem; }
+.av.xs { width: 20px; height: 20px; font-size: .72rem; border-width: 1px; }
+.av.xs.emo { font-size: .8rem; }
+.av.lg { width: 64px; height: 64px; font-size: 2rem; }
+.av-pick { display: flex; align-items: center; gap: .6rem; margin-bottom: .5rem; flex-wrap: wrap; }
+.av-chips .chip { font-size: 1.25rem; padding: .3rem .5rem; line-height: 1.2; }
+.lb-list { list-style: none; margin: .6rem 0 0; padding: 0; display: grid; gap: .55rem; }
+.lb-list li { display: flex; align-items: center; gap: .55rem; padding: .45rem .5rem; border-radius: 12px; }
+.lb-list li:first-child { background: linear-gradient(90deg, rgba(196,146,74,.16), transparent); }
+.lb-list li.me { box-shadow: inset 0 0 0 1px var(--line); }
+.lb-rank { width: 1.4rem; text-align: center; font-family: var(--mono); font-weight: 700; color: var(--muted); }
+.lb-main { flex: 1; min-width: 0; }
+.lb-name { font-weight: 700; }
+.lb-bar { height: 6px; background: #e8edf3; border-radius: 99px; margin-top: .3rem; overflow: hidden; }
+.lb-bar i { display: block; height: 100%; background: var(--black); border-radius: 99px; }
+.lb-list li:first-child .lb-bar i { background: var(--gold); }
+.lb-num { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.lb-num b { font-size: 1.15rem; font-weight: 600; }
+.lb-num small { font-size: .65rem; color: var(--muted); }
+.badges { display: flex; flex-wrap: wrap; gap: .3rem; margin-top: .35rem; }
+.badge { font-size: .72rem; border: 1px solid var(--line); border-radius: 999px; padding: .12rem .5rem; background: var(--card); white-space: nowrap; }
+.badge.hot { border-color: var(--gold); }
+.lb-foot { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-top: .6rem; }
+.link.small { font-size: .75rem; font-weight: 400; }

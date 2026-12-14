@@ -229,6 +229,31 @@ export async function deleteInfoComment(id) {
   await fb.deleteDoc(fb.doc(fb.db, "families", FAMILY, "infoComments", id));
 }
 
+
+// ---------- profiles (name + avatar per person, behind sign-in) ----------
+// profiles/{email}: { email, name, emoji, photo (small data URL) | null, updatedAt }
+const LS_PROF = "leo.demo.profiles";
+const profSubs = new Set();
+const demoProf = () => { const r = localStorage.getItem(LS_PROF); return r ? JSON.parse(r) : sampleProfiles(); };
+export function subscribeProfiles(cb, onError) {
+  if (DEMO) { profSubs.add(cb); cb(demoProf()); return () => profSubs.delete(cb); }
+  return fb.onSnapshot(fb.collection(fb.db, "families", FAMILY, "profiles"), (snap) => {
+    const m = {}; snap.docs.forEach((d) => (m[d.id] = d.data())); cb(m);
+  }, (err) => onError && onError(err));
+}
+export async function saveProfile(email, data) {
+  const key = email.toLowerCase();
+  const doc = clean({ ...data, email: key, updatedAt: Date.now() });
+  if (DEMO) { const m = { ...demoProf(), [key]: doc }; localStorage.setItem(LS_PROF, JSON.stringify(m)); profSubs.forEach((cb) => cb(m)); return; }
+  await fb.setDoc(fb.doc(fb.db, "families", FAMILY, "profiles", key), doc);
+}
+function sampleProfiles() {
+  return {
+    "mom@example.com": { email: "mom@example.com", name: "Mom", emoji: "🦉" },
+    "grandma@example.com": { email: "grandma@example.com", name: "Grandma", emoji: "🐻" },
+  };
+}
+
 // ---------- photos by day (behind sign-in) ----------
 // photos/{id}: { day "YYYY-MM-DD", t, caption, by, thumb (small JPEG data URL) }
 // photoFull/{id}: { data (larger JPEG data URL) }, loaded only when a photo is opened.
@@ -290,6 +315,7 @@ export function resetDemo() {
   localStorage.removeItem(LS_PHF);
   localStorage.removeItem(LS_INFO);
   localStorage.removeItem(LS_IC);
+  localStorage.removeItem(LS_PROF);
   location.reload();
 }
 
@@ -302,6 +328,7 @@ function sampleEvents() {
   let n = 0;
   const id = () => "s" + n++;
   const rnd = (a, b) => a + Math.random() * (b - a);
+  const WHO = ["demo@example.com", "mom@example.com", "grandma@example.com"];
   for (let d = 13; d >= 0; d--) {
     const base = day0.getTime() - d * 24 * H;
     const progress = (13 - d) / 13; // independent sleep slowly improves
@@ -320,15 +347,15 @@ function sampleEvents() {
     for (const [h, mins, place] of naps) {
       const t = base + h * H;
       if (t + mins * M > Date.now()) continue;
-      out.push({ id: id(), kind: "sleep", t, end: t + mins * M, place, by: "demo" });
+      out.push({ id: id(), kind: "sleep", t, end: t + mins * M, place, by: "demo", putDownBy: WHO[Math.floor(rnd(0, 3))] });
     }
     // night: independent stretch, then on a parent
     const nt = base + 19.5 * H;
     const indep = rnd(50, 75) + progress * 40;
     if (nt + indep * M < Date.now()) {
       out.push({
-        id: id(), kind: "sleep", t: nt, end: nt + indep * M, place: "nursery_crib", by: "demo",
-        learning: d < 5 ? { on: true, checks: Math.round(rnd(1, 4)), minutesToSleep: Math.round(rnd(10, 30)), outcome: "slept" } : undefined,
+        id: id(), kind: "sleep", t: nt, end: nt + indep * M, place: "nursery_crib", by: "demo", putDownBy: WHO[Math.floor(rnd(0, 3))],
+        learning: d < 5 ? { on: true, checks: Math.round(rnd(0, 3)), minutesToSleep: Math.round(rnd(10, 30)), outcome: "own" } : undefined,
       });
       const t2 = nt + indep * M + 10 * M;
       out.push({ id: id(), kind: "sleep", t: t2, end: t2 + rnd(5, 7) * H, place: "parents_on", by: "demo" });

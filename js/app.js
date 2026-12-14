@@ -10,7 +10,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 
 const st = {
   user: null, events: [], plan: null, view: "today", since: 0, unsub: null, unsubPlan: null,
-  histDay: startOfDay(Date.now()), range: 7, editingPlan: false, charts: [],
+  histDay: startOfDay(Date.now()), range: 7, editingPlan: false, charts: [], profiles: {},
 };
 
 // ---------------- boot / auth ----------------
@@ -27,7 +27,7 @@ const boot = () => S.initAuth((u) => {
   $("#denied").hidden = true;
   $("#app").hidden = !u;
   if (!u) { stopSubs(); return; }
-  $("#who").textContent = nameOf(u.email, u.displayName);
+  paintWho();
   startSubs(startOfDay(addDays(Date.now(), -34)));
 });
 
@@ -46,8 +46,12 @@ $("#email-form").onsubmit = async (ev) => {
 $("#btn-signout").onclick = () => S.signOut();
 $("#btn-denied-out").onclick = () => S.signOut();
 
+const lc = (e) => String(e || "").toLowerCase();
+const profOf = (email) => st.profiles[lc(email)];
 function nameOf(email, displayName) {
   if (!email) return "";
+  const p = profOf(email);
+  if (p?.name) return p.name;
   if (displayName) return displayName.split(" ")[0];
   // No emails are kept in the site's code: derive a first name from the address.
   const n = email.split("@")[0].split(/[._-]/)[0].replace(/\d+/g, "");
@@ -63,7 +67,7 @@ function onDataError(err) {
 }
 
 function stopSubs() {
-  for (const k of ["unsub", "unsubPlan", "unsubPhoto", "unsubFb", "unsubInfo", "unsubIc", "unsubPh"]) { st[k] && st[k](); st[k] = null; }
+  for (const k of ["unsub", "unsubPlan", "unsubPhoto", "unsubFb", "unsubInfo", "unsubIc", "unsubPh", "unsubProf"]) { st[k] && st[k](); st[k] = null; }
   st.photoDay = null;
 }
 function startSubs(since) {
@@ -77,6 +81,12 @@ function startSubs(since) {
     const planIdle = () => st.view === "plan" && !st.editingInfo && !st.editingPlan && !(document.activeElement?.closest?.("#ic-form"));
     st.unsubInfo = S.subscribeInfo((d) => { st.info = d; if (planIdle()) render(); }, onDataError);
     st.unsubIc = S.subscribeInfoComments((l) => { st.infoComments = l; if (planIdle()) render(); }, onDataError);
+    st.unsubProf = S.subscribeProfiles((m) => {
+      st.profiles = m || {};
+      paintWho();
+      if (!st.askedProfile && !profOf(st.user?.email)) { st.askedProfile = true; setTimeout(() => !dlg.open && profileSheet(true), 600); }
+      render();
+    }, onDataError);
     importInfoFromLink();
   }
 }
@@ -132,7 +142,7 @@ function listHTML(evs) {
     const l = evLine(e);
     const t = e.kind === "sleep" ? `${fmtTime(e.t)}–${e.end ? fmtTime(e.end) : "now"}` : fmtTime(e.t);
     return `<li data-id="${e.id}"><div class="ic">${evIcon(e)}</div><div class="main"><div>${esc(l.main)}</div>
-      <div class="sub">${esc(l.sub)}${e.by ? ` · ${esc(nameOf(e.by))}` : ""}</div></div><div class="t">${t}</div></li>`;
+      <div class="sub">${esc(l.sub)}${creditOf(e) ? ` · ${avatarHTML(creditOf(e), "xs")} ${esc(nameOf(creditOf(e)))}` : ""}</div></div><div class="t">${t}</div></li>`;
   }).join("")}</ul>`;
 }
 function wireList(root) {
@@ -246,6 +256,7 @@ function renderToday() {
       <div class="tile"><div class="num">${bigDur(r.sleepMin)}</div><div class="lbl">sleep today</div></div>
       <div class="tile"><div class="num">${r.longestIndep ? bigDur(r.longestIndep) : "–"}</div><div class="lbl">longest on his own</div></div>
     </div>
+    ${leaderboardHTML(now)}
     ${next ? `<div class="card next"><h3>Next on the plan · ${next.when}</h3><div class="what" style="font-weight:700">${esc(next.item.what)}</div>
       ${next.item.details ? `<div class="muted">${esc(next.item.details)}</div>` : ""}
       ${reminderHTML()}</div>` : ""}
@@ -260,6 +271,7 @@ function renderToday() {
   $("#b-move") && ($("#b-move").onclick = () => moveSheet(open));
   wireList(root);
   wirePhotos(root);
+  root.querySelectorAll("[data-me]").forEach((b) => (b.onclick = () => profileSheet(false)));
 }
 
 function reminderHTML() {
@@ -575,6 +587,129 @@ async function downloadEntries(kind, btn) {
   } finally {
     btn.disabled = false; btn.textContent = label;
   }
+}
+
+
+// ---------------- PROFILES + CRIB LEADERBOARD ----------------
+// Who gets credit for a sleep: whoever put him down (falls back to whoever logged it).
+const creditOf = (e) => (e.kind === "sleep" ? e.putDownBy || e.by : e.by);
+const AVATARS = ["🦁", "🐻", "🦉", "🐯", "🐘", "🦊", "🐼", "🐨", "🐢", "🦒", "🐳", "🐝", "🌙", "⭐", "🏈", "☕"];
+function avatarHTML(email, size = "") {
+  const p = profOf(email);
+  if (p?.photo) return `<img class="av ${size}" src="${esc(p.photo)}" alt="">`;
+  const ch = p?.emoji || (nameOf(email) || "?")[0];
+  return `<span class="av ${size} ${p?.emoji ? "emo" : "ini"}">${esc(ch)}</span>`;
+}
+function paintWho() {
+  if (!st.user) return;
+  $("#who").innerHTML = `${avatarHTML(st.user.email, "xs")} ${esc(nameOf(st.user.email, st.user.displayName))}`;
+}
+$("#who").onclick = () => profileSheet(false);
+function peopleOptions() {
+  const set = new Set([lc(st.user.email), ...Object.keys(st.profiles)]);
+  for (const e of st.events) { const c = lc(creditOf(e)); if (c.includes("@")) set.add(c); }
+  return [...set].map((em) => [em, `${profOf(em)?.emoji || ""} ${nameOf(em)}`.trim()]);
+}
+function profileSheet(first) {
+  const p = profOf(st.user.email) || {};
+  let photo = p.photo || null;
+  const cur = p.emoji || (photo ? "" : "🦁");
+  openSheet(`
+    <h2>${first ? "Welcome! Make your profile" : "Your profile"}</h2>
+    ${first ? `<p class="muted">Pick a name and an avatar. They show next to what you log and on the weekly crib leaderboard.</p>` : ""}
+    <div class="field"><label>Name</label><input name="name" maxlength="24" required value="${esc(p.name || nameOf(st.user.email, st.user.displayName))}" placeholder="e.g. Grandma Anne"></div>
+    <div class="field"><span class="lab">Avatar</span>
+      <div class="av-pick">${photo ? `<img class="av lg" id="pf-prev" src="${esc(photo)}" alt="">` : `<span class="av lg emo" id="pf-prev">${esc(cur)}</span>`}
+        <button type="button" class="btn small" id="pf-photo">📷 Use a photo</button>
+        <button type="button" class="btn small" id="pf-nophoto" ${photo ? "" : "hidden"}>Use an emoji</button></div>
+      ${chipsHTML("emoji", AVATARS.map((a) => [a, a]), cur)}</div>`,
+    async (f) => {
+      const name = f.name.value.trim();
+      if (!name) { alert("Pick a name."); return false; }
+      await S.saveProfile(st.user.email, { name, emoji: f.emoji.value || "🦁", photo });
+    });
+  form.querySelector('.chips[data-name="emoji"]').classList.add("av-chips");
+  const prev = () => $("#pf-prev");
+  if (st.onChip) form.removeEventListener("chip", st.onChip);
+  form.addEventListener("chip", (st.onChip = (ev) => {
+    if (ev.detail.name !== "emoji" || !$("#pf-prev")) return;
+    photo = null; $("#pf-nophoto").hidden = true;
+    prev().outerHTML = `<span class="av lg emo" id="pf-prev">${esc(ev.detail.val)}</span>`;
+  }));
+  $("#pf-nophoto").onclick = () => { photo = null; $("#pf-nophoto").hidden = true; prev().outerHTML = `<span class="av lg emo" id="pf-prev">${esc(form.elements.emoji.value || "🦁")}</span>`; };
+  $("#pf-photo").onclick = () => {
+    const inp = document.createElement("input");
+    inp.type = "file"; inp.accept = "image/*";
+    inp.onchange = async () => {
+      if (!inp.files[0]) return;
+      try {
+        const img = await loadImg(inp.files[0]);
+        // square crop from the middle, 160 px
+        const c = document.createElement("canvas"), n = 160, sz = Math.min(img.naturalWidth, img.naturalHeight);
+        c.width = c.height = n;
+        c.getContext("2d").drawImage(img, (img.naturalWidth - sz) / 2, (img.naturalHeight - sz) / 2, sz, sz, 0, 0, n, n);
+        photo = c.toDataURL("image/jpeg", 0.8);
+        prev().outerHTML = `<img class="av lg" id="pf-prev" src="${photo}" alt="">`;
+        $("#pf-nophoto").hidden = false;
+      } catch (e) { alert("Couldn't use that photo: " + (e.message || e)); }
+    };
+    inp.click();
+  };
+}
+
+const weekStartOf = (t) => addDays(startOfDay(t), -new Date(t).getDay()); // Sunday
+function cribWeek(from, to) {
+  const mins = {}, downAwake = {};
+  let best = null;
+  for (const e of st.events) {
+    if (e.kind !== "sleep" || !PLACES[e.place]?.indep) continue;
+    const a = Math.max(e.t, from), b = Math.min(sleepEnd(e), to);
+    if (b <= a) continue;
+    const who = lc(creditOf(e));
+    mins[who] = (mins[who] || 0) + (b - a) / MIN;
+    const len = (sleepEnd(e) - e.t) / MIN;
+    if (e.t >= from && (!best || len > best.len)) best = { who, len };
+    const L = e.learning;
+    if (e.t >= from && L?.on && L.checks === 0 && L.outcome !== "helped" && L.outcome !== "stopped") downAwake[who] = (downAwake[who] || 0) + 1;
+  }
+  return { mins, downAwake, best };
+}
+// Nights in a row where the evening sleep started in a crib or bassinet by 7 PM.
+function bedtimeStreak(now) {
+  let n = 0;
+  let d = startOfDay(now);
+  if (now < d + 19 * 3600e3) d = addDays(d, -1); // tonight isn't decided yet
+  for (let i = 0; i < 40; i++, d = addDays(d, -1)) {
+    const first = st.events.filter((e) => e.kind === "sleep" && e.t >= d + 17 * 3600e3 && e.t < d + 23 * 3600e3).sort((a, b) => a.t - b.t)[0];
+    if (first && PLACES[first.place]?.indep && first.t <= d + 19 * 3600e3) n++;
+    else break;
+  }
+  return n;
+}
+function leaderboardHTML(now) {
+  const ws = weekStartOf(now);
+  const wk = cribWeek(ws, now), last = cribWeek(addDays(ws, -7), ws);
+  const people = new Set([lc(st.user.email), ...Object.keys(st.profiles), ...Object.keys(wk.mins).filter((k) => k.includes("@"))]);
+  const rows = [...people].map((em) => ({ em, m: wk.mins[em] || 0 })).sort((a, b) => b.m - a.m);
+  const top = rows[0]?.m || 0;
+  const lastTop = Object.entries(last.mins).filter(([k]) => k.includes("@")).sort((a, b) => b[1] - a[1])[0];
+  const streak = bedtimeStreak(now);
+  const me = lc(st.user.email);
+  return `<div class="card lb"><div class="plan-head"><h3 style="margin:0">👑 Crib champs this week</h3>
+      <span class="muted small">since ${fmtDay(ws)}</span></div>
+    <ol class="lb-list">${rows.map((r, i) => {
+      const badges = [];
+      if (wk.downAwake[r.em]) badges.push(`<span class="badge" title="Fell asleep in the crib with no check-ins">🌙 Down awake ×${wk.downAwake[r.em]}</span>`);
+      if (wk.best && wk.best.who === r.em) badges.push(`<span class="badge" title="Longest single crib sleep this week">🏆 Longest stretch ${fmtDur(wk.best.len)}</span>`);
+      return `<li class="${r.em === me ? "me" : ""}"><span class="lb-rank">${i === 0 && r.m > 0 ? "👑" : i + 1}</span>
+        ${avatarHTML(r.em)}<div class="lb-main"><div class="lb-name">${esc(nameOf(r.em))}${r.em === me ? ` <button class="link small" data-me>edit</button>` : ""}</div>
+        <div class="lb-bar"><i style="width:${top ? Math.max(2, (r.m / top) * 100) : 0}%"></i></div>
+        ${badges.length ? `<div class="badges">${badges.join("")}</div>` : ""}</div>
+        <div class="lb-num">${r.m ? bigDur(r.m) : `<span class="muted">–</span>`}</div></li>`;
+    }).join("")}</ol>
+    <div class="lb-foot">${streak ? `<span class="badge hot">🔥 Bedtime streak: ${streak} night${streak > 1 ? "s" : ""}</span>` : ""}
+      ${lastTop ? `<span class="muted small">Last week: ${esc(nameOf(lastTop[0]))} with ${fmtDur(lastTop[1])}</span>` : ""}</div>
+    <p class="muted small" style="margin:.4rem 0 0">Counts crib and bassinet sleep, credited to whoever put him down. The streak counts nights he was asleep in his crib or bassinet by 7 PM.</p></div>`;
 }
 
 // ---------------- PHOTO ----------------
@@ -1000,6 +1135,7 @@ function sleepSheet({ event: e = null, mode = null, at = Date.now() } = {}) {
     <div class="row2"><div class="field"><label>Fell asleep</label><input type="datetime-local" name="t" value="${toInput(startT)}" required></div>
       <div class="field" ${mode === "start" ? "hidden" : ""}><label>Woke up</label><input type="datetime-local" name="end" value="${endT ? toInput(endT) : ""}" ${mode === "wake" || mode === "past" ? "required" : ""}>
       ${mode === "start" || mode === "wake" ? "" : `<div class="muted">Leave empty if he's still asleep.</div>`}</div></div>
+    <div class="field"><span class="lab">Put down by</span>${chipsHTML("pdb", peopleOptions(), lc(e ? creditOf(e) : st.user.email))}</div>
     <label class="toggle"><input type="checkbox" name="lon" ${learnOn ? "checked" : ""}> Sleep learning attempt (put down awake, timed check-ins)</label>
     <div class="box" id="learn" ${learnOn ? "" : "hidden"}>
       <div class="row2"><div class="field"><label>Check-ins</label><input type="number" name="checks" min="0" inputmode="numeric" value="${L.checks ?? ""}"></div>
@@ -1010,6 +1146,7 @@ function sleepSheet({ event: e = null, mode = null, at = Date.now() } = {}) {
     async (f) => {
       const data = {
         kind: "sleep", place: f.place.value, t: fromInput(f.t.value), end: fromInput(f.end.value), note: f.note.value.trim(),
+        putDownBy: f.pdb.value || lc(st.user.email),
         learning: f.lon.checked ? {
           on: true, checks: f.checks.value === "" ? null : +f.checks.value,
           minutesToSleep: f.mts.value === "" ? null : +f.mts.value, outcome: f.outcome.value || null,
@@ -1046,7 +1183,7 @@ function moveSheet(e) {
       if (e.learning?.on) patch.learning = { on: true, checks: f.checks.value === "" ? null : +f.checks.value,
         minutesToSleep: f.mts.value === "" ? null : +f.mts.value, outcome: f.outcome.value || null };
       await S.updateEvent(e.id, patch);
-      await S.addEvent({ kind: "sleep", place: f.place.value, t, end: null, note: "", learning: { on: false }, by: st.user.email });
+      await S.addEvent({ kind: "sleep", place: f.place.value, t, end: null, note: "", learning: { on: false }, by: st.user.email, putDownBy: lc(st.user.email) });
     });
 }
 
