@@ -283,7 +283,8 @@ function renderToday() {
   $("#b-move") && ($("#b-move").onclick = () => moveSheet(open));
   wireList(root);
   wirePhotos(root);
-  root.querySelectorAll("[data-me]").forEach((b) => (b.onclick = () => profileSheet(false)));
+  root.querySelectorAll("[data-me]").forEach((b) => (b.onclick = (ev) => { ev.stopPropagation(); profileSheet(false); }));
+  root.querySelectorAll("[data-lb]").forEach((li) => (li.onclick = () => champSheet(li.dataset.lb)));
 }
 
 function reminderHTML() {
@@ -701,7 +702,7 @@ function profileSheet(first) {
 
 const weekStartOf = (t) => addDays(startOfDay(t), -new Date(t).getDay()); // Sunday
 function cribWeek(from, to) {
-  const mins = {}, downAwake = {};
+  const mins = {}, downAwake = {}, items = {};
   let best = null;
   for (const e of st.events) {
     if (e.kind !== "sleep" || !PLACES[e.place]?.indep) continue;
@@ -710,11 +711,13 @@ function cribWeek(from, to) {
     const who = lc(creditOf(e));
     mins[who] = (mins[who] || 0) + (b - a) / MIN;
     const len = (sleepEnd(e) - e.t) / MIN;
-    if (e.t >= from && (!best || len > best.len)) best = { who, len };
+    if (e.t >= from && (!best || len > best.len)) best = { who, len, id: e.id };
     const L = e.learning;
-    if (e.t >= from && L?.on && L.checks === 0 && L.outcome !== "helped" && L.outcome !== "stopped") downAwake[who] = (downAwake[who] || 0) + 1;
+    const da = e.t >= from && L?.on && L.checks === 0 && L.outcome !== "helped" && L.outcome !== "stopped";
+    if (da) downAwake[who] = (downAwake[who] || 0) + 1;
+    (items[who] ||= []).push({ e, counted: (b - a) / MIN, clipped: e.t < from, downAwake: da });
   }
-  return { mins, downAwake, best };
+  return { mins, downAwake, best, items };
 }
 // Nights in a row where the evening sleep started in a crib or bassinet by 7 PM.
 function bedtimeStreak(now) {
@@ -743,7 +746,7 @@ function leaderboardHTML(now) {
       const badges = [];
       if (wk.downAwake[r.em]) badges.push(`<span class="badge" title="Fell asleep in the crib with no check-ins">🌙 Down awake ×${wk.downAwake[r.em]}</span>`);
       if (wk.best && wk.best.who === r.em) badges.push(`<span class="badge" title="Longest single crib sleep this week">🏆 Longest stretch ${fmtDur(wk.best.len)}</span>`);
-      return `<li class="${r.em === me ? "me" : ""}"><span class="lb-rank">${i === 0 && r.m > 0 ? "👑" : i + 1}</span>
+      return `<li class="${r.em === me ? "me" : ""}" data-lb="${esc(r.em)}" role="button" title="See what counted"><span class="lb-rank">${i === 0 && r.m > 0 ? "👑" : i + 1}</span>
         ${avatarHTML(r.em)}<div class="lb-main"><div class="lb-name">${esc(nameOf(r.em))}${r.em === me ? ` <button class="link small" data-me>edit</button>` : ""}</div>
         <div class="lb-bar"><i style="width:${top ? Math.max(2, (r.m / top) * 100) : 0}%"></i></div>
         ${badges.length ? `<div class="badges">${badges.join("")}</div>` : ""}</div>
@@ -751,7 +754,36 @@ function leaderboardHTML(now) {
     }).join("")}</ol>
     <div class="lb-foot">${streak ? `<span class="badge hot">🔥 Bedtime streak: ${streak} night${streak > 1 ? "s" : ""}</span>` : ""}
       ${lastTop ? `<span class="muted small">Last week: ${esc(nameOf(lastTop[0]))} with ${fmtDur(lastTop[1])}</span>` : ""}</div>
-    <p class="muted small" style="margin:.4rem 0 0">Counts crib and bassinet sleep, credited to whoever put him down. The streak counts nights he was asleep in his crib or bassinet by 7 PM.</p></div>`;
+    <p class="muted small" style="margin:.4rem 0 0">Counts crib and bassinet sleep, credited to whoever put him down. Tap a name to see what counted. The streak counts nights he was asleep in his crib or bassinet by 7 PM.</p></div>`;
+}
+// Tap a person on the leaderboard: every crib or bassinet sleep that counted for them this week, newest first.
+function champSheet(em, now = Date.now()) {
+  const ws = weekStartOf(now), wk = cribWeek(ws, now);
+  const its = (wk.items[em] || []).sort((a, b) => b.e.t - a.e.t);
+  const total = wk.mins[em] || 0;
+  const rows = its.map(({ e, counted, clipped, downAwake }) => {
+    const tags = [];
+    if (downAwake) tags.push("🌙 Down awake");
+    if (wk.best?.id === e.id) tags.push("🏆 Longest stretch");
+    if (e.end == null) tags.push("still asleep");
+    if (clipped) tags.push(`counted from ${fmtDay(ws)}`);
+    const s = settleOf(e);
+    if (s != null) tags.push(`asleep ${s ? `after ${s} min` : "right away"}`);
+    return `<li data-sid="${esc(e.id)}"><div class="ic">🛏️</div><div class="main"><div>${esc(fmtDay(e.t))} · ${fmtTime(e.t)}–${e.end ? fmtTime(e.end) : "now"}</div>
+      <div class="sub">${esc(PLACES[e.place]?.short || e.place)}${tags.length ? " · " + esc(tags.join(" · ")) : ""}</div></div>
+      <div class="t"><b>+${esc(fmtDur(counted))}</b></div></li>`;
+  }).join("");
+  openSheet(`
+    <h2 class="champ-head">${avatarHTML(em)} ${esc(nameOf(em))}</h2>
+    <div class="muted">${total ? `<b>${esc(fmtDur(total))}</b> of crib and bassinet sleep since ${esc(fmtDay(ws))}, from ${its.length} sleep${its.length === 1 ? "" : "s"}.` : `Nothing counted yet this week. Crib and bassinet sleep counts when this person is picked under "Put down by".`}</div>
+    ${rows ? `<ul class="list champ-list">${rows}</ul><p class="muted small">Tap a sleep to see or fix it.</p>` : ""}`,
+    async () => true);
+  const save = $("#s-save"); save.textContent = "Close";
+  $("#s-cancel").hidden = true;
+  form.querySelectorAll("[data-sid]").forEach((li) => (li.onclick = () => {
+    const e = st.events.find((x) => x.id === li.dataset.sid);
+    if (e) { dlg.close(); sleepSheet({ event: e }); }
+  }));
 }
 
 // ---------------- PHOTO ----------------
@@ -1115,6 +1147,86 @@ function renderFeedback() {
 
 // ---------------- sheets (bottom dialogs) ----------------
 const dlg = $("#sheet"), form = $("#sheet-form");
+// ---- time entry: date keeps the phone's picker, the time is typed on the number keypad ----
+// "715" is 7:15, "1230" is 12:30, "7" is 7:00. AM/PM are buttons; a 24-hour time like 1915 picks PM by itself.
+// A hidden input keeps the "yyyy-mm-ddThh:mm" value the rest of the sheet reads.
+const DAY = 864e5;
+const fmt12 = (t) => { const d = new Date(t); const h = d.getHours() % 12 || 12; return `${h}:${String(d.getMinutes()).padStart(2, "0")}`; };
+function whenHTML(name, t, { req = false, dateFrom = null, follow = null } = {}) {
+  const has = t != null;
+  const dateT = has ? t : dateFrom ?? Date.now();
+  const pm = has ? new Date(t).getHours() >= 12 : new Date(dateFrom ?? Date.now()).getHours() >= 12;
+  return `<div class="when" data-name="${name}" ${req ? "data-req" : ""} ${follow ? `data-follow="${follow}"` : ""}>
+    <input type="date" class="w-date" value="${toInput(dateT).slice(0, 10)}" aria-label="Date">
+    <input type="text" class="w-time" inputmode="numeric" pattern="[0-9:]*" autocomplete="off" maxlength="5" value="${has ? fmt12(t) : ""}" placeholder="${req ? "7:15" : "time"}" aria-label="Time">
+    <div class="ampm"><button type="button" class="chip ${pm ? "" : "on"}" data-ap="am">AM</button><button type="button" class="chip ${pm ? "on" : ""}" data-ap="pm">PM</button></div>
+    <input type="hidden" name="${name}" value="${has ? toInput(t) : ""}"></div>`;
+}
+function parseTyped(s) {
+  const raw = String(s || "").trim();
+  if (!raw) return null;
+  let h, m;
+  const parts = raw.split(/[:.\s]/).filter(Boolean);
+  if (parts.length >= 2) { h = +parts[0]; m = +parts[1]; }
+  else {
+    const d = raw.replace(/\D/g, "");
+    if (!d) return { bad: true };
+    if (d.length <= 2) { h = +d; m = 0; } else { h = +d.slice(0, d.length - 2); m = +d.slice(-2); }
+  }
+  if (!(h >= 0 && h <= 23 && m >= 0 && m <= 59)) return { bad: true };
+  return { h, m, h24: h === 0 || h > 12 };
+}
+function wireWhen(box) {
+  const date = box.querySelector(".w-date"), time = box.querySelector(".w-time"), hid = box.querySelector('input[type="hidden"]');
+  const aps = box.querySelectorAll("[data-ap]");
+  const isPM = () => box.querySelector('[data-ap="pm"]').classList.contains("on");
+  const setAP = (pm) => aps.forEach((b) => b.classList.toggle("on", (b.dataset.ap === "pm") === pm));
+  const update = () => {
+    const p = parseTyped(time.value);
+    box.classList.toggle("bad", !!p?.bad);
+    if (!p || p.bad || !date.value) hid.value = "";
+    else {
+      let h = p.h;
+      if (p.h24) setAP(h >= 12);
+      else h = (h % 12) + (isPM() ? 12 : 0);
+      hid.value = `${date.value}T${String(h).padStart(2, "0")}:${String(p.m).padStart(2, "0")}`;
+    }
+    hid.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  time.addEventListener("input", update);
+  time.addEventListener("focus", () => {
+    // an empty box that follows another (put down, woke up) starts from that box's date and AM/PM
+    const src = box.dataset.follow && !time.value ? form.querySelector(`input[type="hidden"][name="${box.dataset.follow}"]`) : null;
+    const ft = src ? fromInput(src.value) : null;
+    if (ft != null) { date.value = toInput(ft).slice(0, 10); setAP(new Date(ft).getHours() >= 12); }
+    time.select();
+  });
+  time.addEventListener("blur", () => { const t = fromInput(hid.value); if (t != null) time.value = fmt12(t); });
+  date.addEventListener("change", update);
+  date.addEventListener("input", update);
+  aps.forEach((b) => (b.onclick = () => {
+    setAP(b.dataset.ap === "pm");
+    const p = parseTyped(time.value);
+    if (p && !p.bad && p.h24) time.value = fmt12(new Date(2000, 0, 1, p.h, p.m)); // switch a typed 24h time to 12h so the button wins
+    update();
+  }));
+  box.set = (t) => {
+    if (t == null) { time.value = ""; hid.value = ""; }
+    else { date.value = toInput(t).slice(0, 10); time.value = fmt12(t); setAP(new Date(t).getHours() >= 12); hid.value = toInput(t); }
+    box.classList.remove("bad");
+    hid.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+}
+const setWhen = (name, t) => form.querySelector(`.when[data-name="${name}"]`)?.set(t);
+function whenProblem() {
+  for (const box of form.querySelectorAll(".when")) {
+    if (box.closest("[hidden]")) continue;
+    const label = box.closest(".field")?.querySelector("label")?.childNodes[0]?.textContent.trim() || "time";
+    if (box.classList.contains("bad")) return `Check the ${label.toLowerCase()} time. Type it like 715 for 7:15.`;
+    if (box.hasAttribute("data-req") && !box.querySelector('input[type="hidden"]').value) return `Enter the ${label.toLowerCase()} time.`;
+  }
+  return "";
+}
 function chipsHTML(name, options, value) {
   return `<div class="chips" data-name="${name}">${options.map(([v, l]) => `<button type="button" class="chip ${v === value ? "on" : ""}" data-val="${v}">${esc(l)}</button>`).join("")}</div>
     <input type="hidden" name="${name}" value="${esc(value ?? "")}">`;
@@ -1130,10 +1242,13 @@ form.addEventListener("click", (ev) => {
 function openSheet(html, onSave, onDelete) {
   form.innerHTML = html + `<div class="sheet-actions">${onDelete ? `<button type="button" class="btn warn" id="s-del">Delete</button>` : ""}
     <span class="spacer"></span><button type="button" class="btn" id="s-cancel">Cancel</button><button class="btn primary" id="s-save">Save</button></div>`;
+  form.querySelectorAll(".when").forEach(wireWhen);
   $("#s-cancel").onclick = () => dlg.close();
   if (onDelete) $("#s-del").onclick = async () => { if (confirm("Delete this entry?")) { await onDelete(); dlg.close(); } };
   form.onsubmit = async (ev) => {
     ev.preventDefault();
+    const bad = whenProblem();
+    if (bad) { alert(bad); return; }
     $("#s-save").disabled = true;
     try { if ((await onSave(form.elements)) !== false) dlg.close(); }
     catch (e) { alert("Couldn't save: " + (e.message || e)); }
@@ -1147,7 +1262,7 @@ function feedSheet(e = null, at = Date.now()) {
   const food = e?.food || (lastFeed?.food === "solids" ? "formula" : lastFeed?.food) || "formula";
   openSheet(`
     <h2>${e ? "Edit feed" : "Log a feed"}</h2>
-    <div class="field"><label>When</label><input type="datetime-local" name="t" value="${toInput(e?.t ?? at)}" required></div>
+    <div class="field"><label>When</label>${whenHTML("t", e?.t ?? at, { req: true })}</div>
     <div class="field"><span class="lab">Type</span>${chipsHTML("food", FOOD_ORDER.map((f) => [f, FOODS[f].label]), food)}</div>
     <div class="field"><label>Ounces</label>
       <div class="chips" style="margin-bottom:.4rem">${[1, 2, 3, 4, 5, 6, 7, 8].map((o) => `<button type="button" class="chip oz" data-oz="${o}">${o}</button>`).join("")}<button type="button" class="chip half" title="Add half an ounce">+½</button></div>
@@ -1193,7 +1308,7 @@ function diaperSheet(e = null, at = Date.now()) {
   openSheet(`
     <h2>${e ? "Edit diaper" : "Diaper change"}</h2>
     <div class="field"><span class="lab">What was in it</span>${chipsHTML("diaper", DIAPERS, e?.diaper || "wet")}</div>
-    <div class="field"><label>When</label><input type="datetime-local" name="t" value="${toInput(e?.t ?? at)}" required></div>
+    <div class="field"><label>When</label>${whenHTML("t", e?.t ?? at, { req: true })}</div>
     <div class="field"><label>Note</label><input name="note" value="${esc(e?.note || "")}" placeholder="e.g. rash, color, blowout"></div>`,
     async (f) => {
       const data = { kind: "diaper", t: fromInput(f.t.value), diaper: f.diaper.value || "wet", note: f.note.value.trim() };
@@ -1226,7 +1341,7 @@ function medSheet(e = null, at = Date.now()) {
       ${names.length ? `<div class="chips med-picks" style="margin-bottom:.4rem">${names.map((n) => `<button type="button" class="chip" data-med="${esc(n)}">${esc(n)}</button>`).join("")}</div>` : ""}
       <input name="med" value="${esc(start)}" placeholder="Name of the medicine" autocomplete="off" required></div>
     <div class="field"><label>Dose <span class="muted">(optional)</span></label><input name="dose" value="${esc(e?.dose || "")}" placeholder="What you gave, as written on the label or by the doctor"></div>
-    <div class="field"><label>When</label><input type="datetime-local" name="t" value="${toInput(e?.t ?? at)}" required></div>
+    <div class="field"><label>When</label>${whenHTML("t", e?.t ?? at, { req: true })}</div>
     <div class="field"><span class="lab">Given by</span>${chipsHTML("gb", peopleOptions(), lc(e ? creditOf(e) : st.user.email))}</div>
     <div class="field"><label>Note</label><input name="note" value="${esc(e?.note || "")}" placeholder="e.g. after the 4 PM feed, seemed gassy"></div>`,
     async (f) => {
@@ -1257,11 +1372,11 @@ function sleepSheet({ event: e = null, mode = null, at = Date.now() } = {}) {
   openSheet(`
     <h2>${title}</h2>
     <div class="field"><span class="lab">Where</span>${chipsHTML("place", PLACE_ORDER.map((p) => [p, PLACES[p].label]), e?.place || lastPlace || "nursery_crib")}</div>
-    <div class="row2"><div class="field"><label>Put down <span class="muted">(optional)</span></label><input type="datetime-local" name="down" value="${e?.downAt ? toInput(e.downAt) : ""}"></div>
-      <div class="field"><label>Fell asleep</label><input type="datetime-local" name="t" value="${toInput(startT)}" required></div></div>
+    <div class="field"><label>Put down <span class="muted">(optional)</span></label>${whenHTML("down", e?.downAt ?? null, { dateFrom: startT, follow: "t" })}</div>
+    <div class="field"><label>Fell asleep</label>${whenHTML("t", startT, { req: true })}</div>
     <div class="field"><span class="lab">Took to fall asleep</span><div class="chips settle">${SETTLE.map(([m, l]) => `<button type="button" class="chip" data-m="${m}">${l}</button>`).join("")}</div>
       <div class="muted small" id="settle-note"></div></div>
-    <div class="field" ${mode === "start" ? "hidden" : ""}><label>Woke up</label><input type="datetime-local" name="end" value="${endT ? toInput(endT) : ""}" ${mode === "wake" || mode === "past" ? "required" : ""}>
+    <div class="field" ${mode === "start" ? "hidden" : ""}><label>Woke up</label>${whenHTML("end", endT, { req: mode === "wake" || mode === "past", dateFrom: startT, follow: "t" })}
       ${mode === "start" || mode === "wake" ? "" : `<div class="muted">Leave empty if he's still asleep.</div>`}</div>
     <div class="field"><span class="lab">Put down by</span>${chipsHTML("pdb", peopleOptions(), lc(e ? creditOf(e) : st.user.email))}</div>
     <label class="toggle"><input type="checkbox" name="lon" ${learnOn ? "checked" : ""}> Sleep learning attempt (put down awake, timed check-ins)</label>
@@ -1281,6 +1396,10 @@ function sleepSheet({ event: e = null, mode = null, at = Date.now() } = {}) {
           minutesToSleep: f.mts.value === "" ? null : +f.mts.value, outcome: f.outcome.value || null,
         } : { on: false },
       };
+      // Typed times that cross midnight: woke up "6:00 AM" after falling asleep at 11 PM means the next morning,
+      // and put down "11:55 PM" before falling asleep at 12:05 AM means the night before.
+      if (data.end != null && data.end <= data.t && data.end + DAY - data.t < 16 * 3600e3) data.end += DAY;
+      if (data.downAt != null && data.downAt > data.t && data.t - (data.downAt - DAY) <= 3 * 3600e3) data.downAt -= DAY;
       if (data.end != null && data.end <= data.t) { alert("Wake-up time has to be after the fall-asleep time."); return false; }
       if (data.downAt != null && data.downAt > data.t) { alert("Put down has to be at or before the time he fell asleep."); return false; }
       if (data.downAt != null && data.t - data.downAt > 3 * 3600e3) { alert("Put down is more than 3 hours before he fell asleep. Check the times."); return false; }
@@ -1316,7 +1435,7 @@ function wireSettle(L) {
   chips.forEach((c) => (c.onclick = () => {
     const t = fromInput(f.t.value);
     if (t == null) return;
-    f.down.value = toInput(t - +c.dataset.m * MIN);
+    setWhen("down", t - +c.dataset.m * MIN);
     syncSettle();
   }));
   f.down.addEventListener("input", syncSettle);
@@ -1329,7 +1448,7 @@ function moveSheet(e) {
     <h2>Moved him</h2>
     <p class="muted">Ends the sleep in ${esc(PLACES[e.place]?.short)} and starts a new one where he is now.</p>
     <div class="field"><span class="lab">Now sleeping in</span>${chipsHTML("place", PLACE_ORDER.filter((p) => p !== e.place).map((p) => [p, PLACES[p].label]), "")}</div>
-    <div class="field"><label>When</label><input type="datetime-local" name="t" value="${toInput(Date.now())}" required></div>
+    <div class="field"><label>When</label>${whenHTML("t", Date.now(), { req: true })}</div>
     <div class="field"><label>Why (optional)</label><input name="note" placeholder="e.g. woke crying at 50 min, transferred back"></div>
     ${e.learning?.on ? `<div class="box"><div class="lab" style="font-weight:600">Sleep learning attempt</div>
       <div class="row2"><div class="field"><label>Check-ins</label><input type="number" name="checks" min="0" inputmode="numeric" value="${e.learning.checks ?? ""}"></div>
