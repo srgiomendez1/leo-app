@@ -67,6 +67,7 @@ export async function signOut() {
 // feed:  { kind:"feed", t, oz, food, note, by }
 // sleep: { kind:"sleep", t (=fell asleep), downAt (=put down, optional), end|null, place, note, learning:{on,checks,minutesToSleep,outcome}, by, putDownBy }
 // diaper: { kind:"diaper", t, diaper:"wet"|"soiled"|"both", note, by }
+// med:    { kind:"med", t, med (name as typed), dose (text as typed), note, by, givenBy }
 const LS_EV = "leo.demo.events";
 const LS_PLAN = "leo.demo.plan";
 const demoSubs = new Set();
@@ -339,6 +340,7 @@ function sampleEvents() {
       out.push({ id: id(), kind: "feed", t, oz: [5, 5.5, 6, 6.5][Math.floor(rnd(0, 4))], food: "formula", by: "demo" });
       if (t + 15 * M < Date.now()) out.push({ id: id(), kind: "diaper", t: t + 15 * M, diaper: h === 10 || h === 16 ? (Math.random() < 0.5 ? "both" : "soiled") : "wet", by: WHO[Math.floor(rnd(0, 3))] });
     }
+    if (base + 9 * H < Date.now()) out.push({ id: id(), kind: "med", t: base + 9 * H, med: "Sample drops", dose: "as on the label", by: "demo", givenBy: WHO[Math.floor(rnd(0, 3))] });
     if (base + 13 * H < Date.now())
       out.push({ id: id(), kind: "feed", t: base + 12.5 * H, oz: 2, food: "solids", note: "Cerebelly", by: "demo" });
     const naps = [
