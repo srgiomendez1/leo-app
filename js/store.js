@@ -67,6 +67,7 @@ export async function signOut() {
 // feed:  { kind:"feed", t, oz, food, note, by }
 // sleep: { kind:"sleep", t (=fell asleep), downAt (=put down, optional), end|null, place, note, learning:{on,checks,minutesToSleep,outcome}, by, putDownBy, helpedBy (team effort, optional), split ("half"|"full") }
 // diaper: { kind:"diaper", t, diaper:"wet"|"soiled"|"both", note, by }
+// feed:   { kind:"feed", t, food, oz, note, by (who logged it), fedBy (who fed him, optional) }
 // med:    { kind:"med", t, med (name as typed), dose (text as typed), note, by, givenBy }
 const LS_EV = "leo.demo.events";
 const LS_PLAN = "leo.demo.plan";
@@ -368,4 +369,19 @@ function sampleEvents() {
     }
   }
   return out;
+}
+
+// ---------- standard medicines (names live behind sign-in, never in this public code) ----------
+// settings/meds: { names: [..], updatedAt, by }
+const LS_MEDS = "leo.demo.meds";
+const medSubs = new Set();
+export function subscribeStdMeds(cb, onError) {
+  if (DEMO) { medSubs.add(cb); const r = localStorage.getItem(LS_MEDS); cb(r ? JSON.parse(r).names || [] : []); return () => medSubs.delete(cb); }
+  return fb.onSnapshot(fb.doc(fb.db, "families", FAMILY, "settings", "meds"),
+    (d) => cb(d.exists() ? d.data().names || [] : []), (err) => onError && onError(err));
+}
+export async function saveStdMeds(names, by) {
+  const doc = clean({ names, by, updatedAt: Date.now() });
+  if (DEMO) { localStorage.setItem(LS_MEDS, JSON.stringify(doc)); medSubs.forEach((cb) => cb(names)); return; }
+  await fb.setDoc(fb.doc(fb.db, "families", FAMILY, "settings", "meds"), doc);
 }

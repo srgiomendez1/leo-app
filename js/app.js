@@ -67,7 +67,7 @@ function onDataError(err) {
 }
 
 function stopSubs() {
-  for (const k of ["unsub", "unsubPlan", "unsubPhoto", "unsubFb", "unsubInfo", "unsubIc", "unsubPh", "unsubProf"]) { st[k] && st[k](); st[k] = null; }
+  for (const k of ["unsub", "unsubPlan", "unsubPhoto", "unsubFb", "unsubInfo", "unsubIc", "unsubPh", "unsubProf", "unsubMeds"]) { st[k] && st[k](); st[k] = null; }
   st.photoDay = null;
 }
 function startSubs(since) {
@@ -81,6 +81,7 @@ function startSubs(since) {
     const planIdle = () => st.view === "plan" && !st.editingInfo && !st.editingPlan && !(document.activeElement?.closest?.("#ic-form"));
     st.unsubInfo = S.subscribeInfo((d) => { st.info = d; if (planIdle()) render(); }, onDataError);
     st.unsubIc = S.subscribeInfoComments((l) => { st.infoComments = l; if (planIdle()) render(); }, onDataError);
+    st.unsubMeds = S.subscribeStdMeds((l) => { st.stdMeds = l; }, onDataError);
     st.unsubProf = S.subscribeProfiles((m) => {
       st.profiles = m || {};
       paintWho();
@@ -148,7 +149,7 @@ function listHTML(evs) {
     const l = evLine(e);
     const t = e.kind === "sleep" ? `${fmtTime(e.t)}–${e.end ? fmtTime(e.end) : "now"}` : fmtTime(e.t);
     return `<li data-id="${e.id}"><div class="ic">${evIcon(e)}</div><div class="main"><div>${esc(l.main)}</div>
-      <div class="sub">${esc(l.sub)}${creditOf(e) ? ` · ${avatarHTML(creditOf(e), "xs")}${helperOf(e) ? avatarHTML(helperOf(e), "xs") : ""} ${esc(creditNames(e))}` : ""}</div></div><div class="t">${t}</div></li>`;
+      <div class="sub">${esc(l.sub)}${creditOf(e) ? ` · ${avatarHTML(creditOf(e), "xs")}${helperOf(e) ? avatarHTML(helperOf(e), "xs") : ""} ${esc(creditNames(e))}` : ""}${loggedFor(e) ? ` <span class="muted">(logged by ${esc(nameOf(e.by))})</span>` : ""}</div></div><div class="t">${t}</div></li>`;
   }).join("")}</ul>`;
 }
 function wireList(root) {
@@ -582,11 +583,11 @@ const csvCell = (v) => {
 };
 export function entriesToCSV(events) {
   const head = ["Type", "Date", "Start", "End", "Minutes", "Ounces", "Food", "Diaper", "Place", "On his own", "Put down",
-    "Minutes to fall asleep", "Sleep learning", "Check-ins", "Outcome", "Note", "Logged by", "Put down by", "Medicine", "Dose", "Given by"];
+    "Minutes to fall asleep", "Sleep learning", "Check-ins", "Outcome", "Note", "Logged by", "Put down by", "Medicine", "Dose", "Given or fed by"];
   const rows = events.map((e) => {
     const by = nameOf(e.by);
     if (e.kind === "feed") return ["Feed", xDate(e.t), xTime(e.t), "", "", e.oz ?? "", FOODS[e.food]?.label || e.food || "",
-      "", "", "", "", "", "", "", "", e.note || "", by, "", "", "", ""];
+      "", "", "", "", "", "", "", "", e.note || "", by, "", "", "", nameOf(creditOf(e))];
     if (e.kind === "med") return ["Medicine", xDate(e.t), xTime(e.t), "", "", "", "", "", "", "", "", "", "", "", "",
       e.note || "", by, "", e.med || "", e.dose || "", nameOf(creditOf(e))];
     if (e.kind === "diaper") return ["Diaper", xDate(e.t), xTime(e.t), "", "", "", "", DIAPER_LABEL[e.diaper] || e.diaper || "",
@@ -635,7 +636,7 @@ async function downloadEntries(kind, btn) {
 
 // ---------------- PROFILES + CRIB LEADERBOARD ----------------
 // Who gets credit for a sleep: whoever put him down (falls back to whoever logged it).
-const creditOf = (e) => (e.kind === "sleep" ? e.putDownBy || e.by : e.kind === "med" ? e.givenBy || e.by : e.by);
+const creditOf = (e) => (e.kind === "sleep" ? e.putDownBy || e.by : e.kind === "med" ? e.givenBy || e.by : e.kind === "feed" ? e.fedBy || e.by : e.by);
 // Who gets crib credit for a sleep, and what share of its time each gets. A team effort (one person got him
 // to sleep, another moved him to the crib) splits the time 50/50 by default, or gives each the full time.
 const helperOf = (e) => (e.kind === "sleep" && e.helpedBy && lc(e.helpedBy) !== lc(creditOf(e)) ? lc(e.helpedBy) : null);
@@ -646,6 +647,8 @@ function creditsOf(e) {
   const share = e.split === "full" ? 1 : 0.5;
   return [[a, share], [h, share]];
 }
+// Logged by someone other than the person credited (feeds and medicine entered on someone's behalf).
+const loggedFor = (e) => (e.kind === "feed" || e.kind === "med") && e.by && String(e.by).includes("@") && lc(e.by) !== lc(creditOf(e));
 const creditNames = (e) => helperOf(e) ? `${nameOf(creditOf(e))} & ${nameOf(helperOf(e))}` : nameOf(creditOf(e));
 const AVATARS = ["🦁", "🐻", "🦉", "🐯", "🐘", "🦊", "🐼", "🐨", "🐢", "🦒", "🐳", "🐝", "🌙", "⭐", "🏈", "☕"];
 function avatarHTML(email, size = "") {
@@ -1282,9 +1285,11 @@ function feedSheet(e = null, at = Date.now()) {
     <div class="field"><label>Ounces</label>
       <div class="chips" style="margin-bottom:.4rem">${[1, 2, 3, 4, 5, 6, 7, 8].map((o) => `<button type="button" class="chip oz" data-oz="${o}">${o}</button>`).join("")}<button type="button" class="chip half" title="Add half an ounce">+½</button></div>
       <input type="number" name="oz" inputmode="decimal" step="any" min="0" max="16" value="${e?.oz ?? ""}" placeholder="Tap a number, or type one like 3.5"></div>
+    <div class="field"><span class="lab">Fed by</span>${chipsHTML("fb", peopleOptions(), lc(e ? creditOf(e) : st.user.email))}
+      <div class="muted small">Logging for someone else? Pick them here. Anyone can fix any feed.</div></div>
     <div class="field"><label>Note</label><input name="note" value="${esc(e?.note || "")}" placeholder="e.g. new food, spit up"></div>`,
     async (f) => {
-      const data = { kind: "feed", t: fromInput(f.t.value), food: f.food.value || "formula", oz: f.oz.value === "" ? null : +f.oz.value, note: f.note.value.trim() };
+      const data = { kind: "feed", t: fromInput(f.t.value), food: f.food.value || "formula", oz: f.oz.value === "" ? null : +f.oz.value, note: f.note.value.trim(), fedBy: f.fb.value || lc(st.user.email) };
       if (e) await S.updateEvent(e.id, data); else await S.addEvent({ ...data, by: st.user.email });
     },
     e ? () => S.deleteEvent(e.id) : null);
@@ -1344,17 +1349,20 @@ function medLineHTML(r, last = null) {
 }
 function knownMeds() {
   const seen = new Map();
+  for (const n of st.stdMeds || []) { const k = String(n).trim(); if (k && !seen.has(k.toLowerCase())) seen.set(k.toLowerCase(), k); }
   for (const e of [...st.events].reverse()) if (e.kind === "med" && e.med) { const k = e.med.trim(); if (!seen.has(k.toLowerCase())) seen.set(k.toLowerCase(), k); }
-  return [...seen.values()].slice(0, 8);
+  return [...seen.values()].slice(0, Math.max(8, (st.stdMeds || []).length));
 }
+const isStdMed = (n) => (st.stdMeds || []).some((x) => x.toLowerCase() === String(n).trim().toLowerCase());
 function medSheet(e = null, at = Date.now()) {
   const names = knownMeds();
   const start = e?.med ?? names[0] ?? "";
   openSheet(`
     <h2>${e ? "Edit medicine" : "Medicine given"}</h2>
     <div class="field"><label>Medicine</label>
-      ${names.length ? `<div class="chips med-picks" style="margin-bottom:.4rem">${names.map((n) => `<button type="button" class="chip" data-med="${esc(n)}">${esc(n)}</button>`).join("")}</div>` : ""}
-      <input name="med" value="${esc(start)}" placeholder="Name of the medicine" autocomplete="off" required></div>
+      ${names.length ? `<div class="chips med-picks" style="margin-bottom:.4rem">${names.map((n) => `<button type="button" class="chip" data-med="${esc(n)}">${isStdMed(n) ? "⭐ " : ""}${esc(n)}</button>`).join("")}</div>` : ""}
+      <input name="med" value="${esc(start)}" placeholder="Name of the medicine" autocomplete="off" required>
+      <label class="toggle small"><input type="checkbox" id="std-med"> ⭐ Standard pick: always show this one first</label></div>
     <div class="field"><label>Dose <span class="muted">(optional)</span></label><input name="dose" value="${esc(e?.dose || "")}" placeholder="What you gave, as written on the label or by the doctor"></div>
     <div class="field"><label>When</label>${whenHTML("t", e?.t ?? at, { req: true })}</div>
     <div class="field"><span class="lab">Given by</span>${chipsHTML("gb", peopleOptions(), lc(e ? creditOf(e) : st.user.email))}</div>
@@ -1369,9 +1377,24 @@ function medSheet(e = null, at = Date.now()) {
     e ? () => S.deleteEvent(e.id) : null);
   const inp = form.elements.med, picks = form.querySelectorAll(".med-picks .chip");
   const paint = () => picks.forEach((c) => c.classList.toggle("on", c.dataset.med.toLowerCase() === inp.value.trim().toLowerCase()));
-  picks.forEach((c) => (c.onclick = () => { inp.value = c.dataset.med; paint(); }));
-  inp.addEventListener("input", paint);
-  paint();
+  picks.forEach((c) => (c.onclick = () => { inp.value = c.dataset.med; paint(); syncStd(); }));
+  // The star saves right away, so a medicine can be made a standard pick without logging a dose.
+  const std = $("#std-med");
+  const syncStd = () => { std.checked = !!inp.value.trim() && isStdMed(inp.value); std.disabled = !inp.value.trim(); };
+  std.onchange = async () => {
+    const n = inp.value.trim();
+    if (!n) return;
+    const cur = (st.stdMeds || []).filter((x) => x.toLowerCase() !== n.toLowerCase());
+    const next = std.checked ? [...cur, n] : cur;
+    try {
+      await S.saveStdMeds(next, lc(st.user.email));
+      st.stdMeds = next;
+      const chip = [...form.querySelectorAll(".med-picks .chip")].find((c) => c.dataset.med.toLowerCase() === n.toLowerCase());
+      if (chip) chip.textContent = (std.checked ? "⭐ " : "") + chip.dataset.med;
+    } catch (err) { std.checked = !std.checked; alert("Couldn't save that: " + (err.message || err)); }
+  };
+  inp.addEventListener("input", () => { paint(); syncStd(); });
+  paint(); syncStd();
 }
 
 const OUTCOMES = [["own", "Fell asleep on his own"], ["helped", "Needed help (held or fed)"], ["stopped", "We stopped the attempt"]];
