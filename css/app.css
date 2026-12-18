@@ -322,3 +322,6 @@ dialog { max-width: min(560px, 100vw); overflow-x: hidden; }
 .champ-head { display: flex; align-items: center; gap: .5rem; }
 .champ-list li { cursor: pointer; }
 .champ-list .t b { font-weight: 700; }
+.chip[hidden] { display: none; }
+#split-box { margin-top: .4rem; }
+.list .sub .av.xs + .av.xs { margin-left: -6px; }

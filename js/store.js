@@ -65,7 +65,7 @@ export async function signOut() {
 
 // ---------- events (feeds + sleeps) ----------
 // feed:  { kind:"feed", t, oz, food, note, by }
-// sleep: { kind:"sleep", t (=fell asleep), downAt (=put down, optional), end|null, place, note, learning:{on,checks,minutesToSleep,outcome}, by, putDownBy }
+// sleep: { kind:"sleep", t (=fell asleep), downAt (=put down, optional), end|null, place, note, learning:{on,checks,minutesToSleep,outcome}, by, putDownBy, helpedBy (team effort, optional), split ("half"|"full") }
 // diaper: { kind:"diaper", t, diaper:"wet"|"soiled"|"both", note, by }
 // med:    { kind:"med", t, med (name as typed), dose (text as typed), note, by, givenBy }
 const LS_EV = "leo.demo.events";
@@ -360,6 +360,7 @@ function sampleEvents() {
       out.push({
         id: id(), kind: "sleep", t: nt, end: nt + indep * M, place: "nursery_crib", by: "demo", putDownBy: WHO[Math.floor(rnd(0, 3))],
         downAt: nt - Math.round(rnd(3, 15)) * M,
+        ...(d % 2 ? { putDownBy: WHO[0], helpedBy: WHO[1], split: "half" } : {}),
         learning: d < 5 ? { on: true, checks: Math.round(rnd(0, 3)), minutesToSleep: Math.round(rnd(10, 30)), outcome: "own" } : undefined,
       });
       const t2 = nt + indep * M + 10 * M;

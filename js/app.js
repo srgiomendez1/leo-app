@@ -148,7 +148,7 @@ function listHTML(evs) {
     const l = evLine(e);
     const t = e.kind === "sleep" ? `${fmtTime(e.t)}–${e.end ? fmtTime(e.end) : "now"}` : fmtTime(e.t);
     return `<li data-id="${e.id}"><div class="ic">${evIcon(e)}</div><div class="main"><div>${esc(l.main)}</div>
-      <div class="sub">${esc(l.sub)}${creditOf(e) ? ` · ${avatarHTML(creditOf(e), "xs")} ${esc(nameOf(creditOf(e)))}` : ""}</div></div><div class="t">${t}</div></li>`;
+      <div class="sub">${esc(l.sub)}${creditOf(e) ? ` · ${avatarHTML(creditOf(e), "xs")}${helperOf(e) ? avatarHTML(helperOf(e), "xs") : ""} ${esc(creditNames(e))}` : ""}</div></div><div class="t">${t}</div></li>`;
   }).join("")}</ul>`;
 }
 function wireList(root) {
@@ -598,7 +598,7 @@ export function entriesToCSV(events) {
       end == null ? "" : Math.round((end - e.t) / MIN), "", "", "", PLACES[e.place]?.label || e.place || "",
       PLACES[e.place]?.indep ? "yes" : "no", e.downAt ? xTime(e.downAt) : "", settle ?? "",
       L.on ? "yes" : "", L.on ? (L.checks ?? "") : "", L.on ? (Object.fromEntries(OUTCOMES)[L.outcome] || L.outcome || "") : "",
-      e.note || "", by, e.putDownBy ? nameOf(e.putDownBy) : "", "", "", ""];
+      e.note || "", by, e.putDownBy ? nameOf(e.putDownBy) + (helperOf(e) ? ` with ${nameOf(helperOf(e))} (${e.split === "full" ? "full time each" : "50/50"})` : "") : "", "", "", ""];
   });
   return [head, ...rows].map((r) => r.map(csvCell).join(",")).join("\r\n") + "\r\n";
 }
@@ -636,6 +636,17 @@ async function downloadEntries(kind, btn) {
 // ---------------- PROFILES + CRIB LEADERBOARD ----------------
 // Who gets credit for a sleep: whoever put him down (falls back to whoever logged it).
 const creditOf = (e) => (e.kind === "sleep" ? e.putDownBy || e.by : e.kind === "med" ? e.givenBy || e.by : e.by);
+// Who gets crib credit for a sleep, and what share of its time each gets. A team effort (one person got him
+// to sleep, another moved him to the crib) splits the time 50/50 by default, or gives each the full time.
+const helperOf = (e) => (e.kind === "sleep" && e.helpedBy && lc(e.helpedBy) !== lc(creditOf(e)) ? lc(e.helpedBy) : null);
+const SPLITS = [["half", "Split the time 50/50"], ["full", "Full time to each"]];
+function creditsOf(e) {
+  const a = lc(creditOf(e)), h = helperOf(e);
+  if (!h) return [[a, 1]];
+  const share = e.split === "full" ? 1 : 0.5;
+  return [[a, share], [h, share]];
+}
+const creditNames = (e) => helperOf(e) ? `${nameOf(creditOf(e))} & ${nameOf(helperOf(e))}` : nameOf(creditOf(e));
 const AVATARS = ["🦁", "🐻", "🦉", "🐯", "🐘", "🦊", "🐼", "🐨", "🐢", "🦒", "🐳", "🐝", "🌙", "⭐", "🏈", "☕"];
 function avatarHTML(email, size = "") {
   const p = profOf(email);
@@ -650,7 +661,7 @@ function paintWho() {
 $("#who").onclick = () => profileSheet(false);
 function peopleOptions() {
   const set = new Set([lc(st.user.email), ...Object.keys(st.profiles)]);
-  for (const e of st.events) { const c = lc(creditOf(e)); if (c.includes("@")) set.add(c); }
+  for (const e of st.events) { for (const c of [lc(creditOf(e)), helperOf(e)]) if (c && c.includes("@")) set.add(c); }
   return [...set].map((em) => [em, `${profOf(em)?.emoji || ""} ${nameOf(em)}`.trim()]);
 }
 function profileSheet(first) {
@@ -708,14 +719,17 @@ function cribWeek(from, to) {
     if (e.kind !== "sleep" || !PLACES[e.place]?.indep) continue;
     const a = Math.max(e.t, from), b = Math.min(sleepEnd(e), to);
     if (b <= a) continue;
-    const who = lc(creditOf(e));
-    mins[who] = (mins[who] || 0) + (b - a) / MIN;
+    const cr = creditsOf(e);
     const len = (sleepEnd(e) - e.t) / MIN;
-    if (e.t >= from && (!best || len > best.len)) best = { who, len, id: e.id };
+    if (e.t >= from && (!best || len > best.len)) best = { who: cr[0][0], whos: cr.map((c) => c[0]), len, id: e.id };
     const L = e.learning;
     const da = e.t >= from && L?.on && L.checks === 0 && L.outcome !== "helped" && L.outcome !== "stopped";
-    if (da) downAwake[who] = (downAwake[who] || 0) + 1;
-    (items[who] ||= []).push({ e, counted: (b - a) / MIN, clipped: e.t < from, downAwake: da });
+    for (const [who, share] of cr) {
+      mins[who] = (mins[who] || 0) + ((b - a) / MIN) * share;
+      if (da) downAwake[who] = (downAwake[who] || 0) + 1;
+      const partner = cr.find((c) => c[0] !== who)?.[0] || null;
+      (items[who] ||= []).push({ e, counted: ((b - a) / MIN) * share, clipped: e.t < from, downAwake: da, share, partner });
+    }
   }
   return { mins, downAwake, best, items };
 }
@@ -745,7 +759,7 @@ function leaderboardHTML(now) {
     <ol class="lb-list">${rows.map((r, i) => {
       const badges = [];
       if (wk.downAwake[r.em]) badges.push(`<span class="badge" title="Fell asleep in the crib with no check-ins">🌙 Down awake ×${wk.downAwake[r.em]}</span>`);
-      if (wk.best && wk.best.who === r.em) badges.push(`<span class="badge" title="Longest single crib sleep this week">🏆 Longest stretch ${fmtDur(wk.best.len)}</span>`);
+      if (wk.best && wk.best.whos.includes(r.em)) badges.push(`<span class="badge" title="Longest single crib sleep this week">🏆 Longest stretch ${fmtDur(wk.best.len)}</span>`);
       return `<li class="${r.em === me ? "me" : ""}" data-lb="${esc(r.em)}" role="button" title="See what counted"><span class="lb-rank">${i === 0 && r.m > 0 ? "👑" : i + 1}</span>
         ${avatarHTML(r.em)}<div class="lb-main"><div class="lb-name">${esc(nameOf(r.em))}${r.em === me ? ` <button class="link small" data-me>edit</button>` : ""}</div>
         <div class="lb-bar"><i style="width:${top ? Math.max(2, (r.m / top) * 100) : 0}%"></i></div>
@@ -754,15 +768,16 @@ function leaderboardHTML(now) {
     }).join("")}</ol>
     <div class="lb-foot">${streak ? `<span class="badge hot">🔥 Bedtime streak: ${streak} night${streak > 1 ? "s" : ""}</span>` : ""}
       ${lastTop ? `<span class="muted small">Last week: ${esc(nameOf(lastTop[0]))} with ${fmtDur(lastTop[1])}</span>` : ""}</div>
-    <p class="muted small" style="margin:.4rem 0 0">Counts crib and bassinet sleep, credited to whoever put him down. Tap a name to see what counted. The streak counts nights he was asleep in his crib or bassinet by 7 PM.</p></div>`;
+    <p class="muted small" style="margin:.4rem 0 0">Counts crib and bassinet sleep, credited to whoever put him down, or split for a team effort. Tap a name to see what counted. The streak counts nights he was asleep in his crib or bassinet by 7 PM.</p></div>`;
 }
 // Tap a person on the leaderboard: every crib or bassinet sleep that counted for them this week, newest first.
 function champSheet(em, now = Date.now()) {
   const ws = weekStartOf(now), wk = cribWeek(ws, now);
   const its = (wk.items[em] || []).sort((a, b) => b.e.t - a.e.t);
   const total = wk.mins[em] || 0;
-  const rows = its.map(({ e, counted, clipped, downAwake }) => {
+  const rows = its.map(({ e, counted, clipped, downAwake, share, partner }) => {
     const tags = [];
+    if (partner) tags.push(`🤝 with ${nameOf(partner)}${share < 1 ? ", half the time" : ", full time each"}`);
     if (downAwake) tags.push("🌙 Down awake");
     if (wk.best?.id === e.id) tags.push("🏆 Longest stretch");
     if (e.end == null) tags.push("still asleep");
@@ -1379,6 +1394,9 @@ function sleepSheet({ event: e = null, mode = null, at = Date.now() } = {}) {
     <div class="field" ${mode === "start" ? "hidden" : ""}><label>Woke up</label>${whenHTML("end", endT, { req: mode === "wake" || mode === "past", dateFrom: startT, follow: "t" })}
       ${mode === "start" || mode === "wake" ? "" : `<div class="muted">Leave empty if he's still asleep.</div>`}</div>
     <div class="field"><span class="lab">Put down by</span>${chipsHTML("pdb", peopleOptions(), lc(e ? creditOf(e) : st.user.email))}</div>
+    <div class="field"><span class="lab">Team effort with <span class="muted">(optional)</span></span>${chipsHTML("help", [["", "No one"], ...peopleOptions()], e ? helperOf(e) || "" : "")}
+      <div class="muted small">For example, one of you got him to sleep and the other moved him to the crib.</div>
+      <div id="split-box" ${e && helperOf(e) ? "" : "hidden"}>${chipsHTML("split", SPLITS, e?.split === "full" ? "full" : "half")}</div></div>
     <label class="toggle"><input type="checkbox" name="lon" ${learnOn ? "checked" : ""}> Sleep learning attempt (put down awake, timed check-ins)</label>
     <div class="box" id="learn" ${learnOn ? "" : "hidden"}>
       <div class="row2"><div class="field"><label>Check-ins</label><input type="number" name="checks" min="0" inputmode="numeric" value="${L.checks ?? ""}"></div>
@@ -1391,6 +1409,8 @@ function sleepSheet({ event: e = null, mode = null, at = Date.now() } = {}) {
         kind: "sleep", place: f.place.value, t: fromInput(f.t.value), end: fromInput(f.end.value), note: f.note.value.trim(),
         downAt: fromInput(f.down.value),
         putDownBy: f.pdb.value || lc(st.user.email),
+        helpedBy: f.help.value && f.help.value !== (f.pdb.value || lc(st.user.email)) ? f.help.value : null,
+        split: f.help.value && f.help.value !== (f.pdb.value || lc(st.user.email)) ? f.split.value || "half" : null,
         learning: f.lon.checked ? {
           on: true, checks: f.checks.value === "" ? null : +f.checks.value,
           minutesToSleep: f.mts.value === "" ? null : +f.mts.value, outcome: f.outcome.value || null,
@@ -1412,6 +1432,20 @@ function sleepSheet({ event: e = null, mode = null, at = Date.now() } = {}) {
     e ? () => S.deleteEvent(e.id) : null);
   form.elements.lon.onchange = () => { $("#learn").hidden = !form.elements.lon.checked; syncSettle(); };
   wireSettle(L);
+  // Team effort: hide the person already picked under "Put down by", and show the split choice once someone helps.
+  const helpChips = () => form.querySelectorAll('.chips[data-name="help"] .chip');
+  const helpSync = () => {
+    const pdb = form.elements.pdb.value || lc(st.user.email);
+    helpChips().forEach((c) => (c.hidden = !!c.dataset.val && c.dataset.val === pdb));
+    if (form.elements.help.value === pdb) {
+      form.elements.help.value = "";
+      helpChips().forEach((c) => c.classList.toggle("on", !c.dataset.val));
+    }
+    $("#split-box").hidden = !form.elements.help.value;
+  };
+  if (st.onChip) form.removeEventListener("chip", st.onChip);
+  form.addEventListener("chip", (st.onChip = (ev) => { if (ev.detail.name === "help" || ev.detail.name === "pdb") helpSync(); }));
+  helpSync();
 }
 
 // Put down vs fell asleep. The chips keep "Fell asleep" fixed and set "Put down" that many minutes earlier,
