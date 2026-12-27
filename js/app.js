@@ -123,7 +123,7 @@ function evIcon(e) {
   if (e.kind === "feed") return { formula: "🍼", breast: "🤱", solids: "🥣", other: "🍽️" }[e.food] || "🍼";
   if (e.kind === "diaper") return e.diaper === "wet" ? "💧" : "💩";
   if (e.kind === "med") return "💊";
-  return PLACES[e.place]?.indep ? "🛏️" : "🤗";
+  return PLACES[e.place]?.icon || (PLACES[e.place]?.indep ? "🛏️" : "🤗");
 }
 function evLine(e) {
   if (e.kind === "feed") {
@@ -228,7 +228,7 @@ function renderToday() {
   let status;
   if (open) {
     const mins = (now - open.t) / MIN;
-    status = `<div class="card"><div class="status"><div class="big-emoji">${PLACES[open.place]?.indep ? "😴" : "🤗"}</div><div>
+    status = `<div class="card"><div class="status"><div class="big-emoji">${PLACES[open.place]?.icon || (PLACES[open.place]?.indep ? "😴" : "🤗")}</div><div>
       <div class="what">Sleeping</div><div class="bignum">${bigDur(mins)}</div>
       <div class="muted">Since ${fmtTime(open.t)}${open.downAt ? ` (put down ${fmtTime(open.downAt)})` : ""} · ${esc(PLACES[open.place]?.label)}${open.learning?.on ? " · sleep learning" : ""}</div></div></div>
       <div class="status-actions"><button class="btn teal big" id="b-wake">Woke up</button><button class="btn big" id="b-move">Moved him</button></div></div>`;

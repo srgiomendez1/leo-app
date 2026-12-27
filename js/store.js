@@ -347,7 +347,7 @@ function sampleEvents() {
     const naps = [
       [8.75, rnd(40, 70), Math.random() < 0.5 + progress * 0.3 ? "nursery_crib" : "nursery_on"],
       [12, rnd(50, 90), Math.random() < 0.4 + progress * 0.3 ? "parents_bassinet" : "parents_on"],
-      [15.5, rnd(30, 50), "nursery_on"],
+      [15.5, rnd(30, 50), d % 4 === 1 ? "car_seat" : "nursery_on"],
     ];
     for (const [h, mins, place] of naps) {
       const t = base + h * H;
