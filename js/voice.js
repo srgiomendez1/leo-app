@@ -75,11 +75,12 @@ const PLACE_WORDS = [
   ["car_seat", /\bcar ?seat\b|\bin the car\b/],
   ["parents_bassinet", /\bbassinet\b/],
 ];
-function placeOf(s) {
+function placeOf(s, names = []) {
   for (const [p, re] of PLACE_WORDS) if (re.test(s)) return p;
-  const onParent = /\bon (?:me|mom|mommy|mama|dad|daddy|papa|grandma|gigi|a parent|the parent|parent|my chest|his chest|her chest|chest)\b|\bheld\b|\bholding\b|\bin (?:my|her|his|our) arms\b|\bcontact nap\b/.test(s);
+  const onParent = /\bon (?:me|mom|mommy|mama|dad|daddy|papa|grandma|grandpa|a parent|the parent|parent|my chest|his chest|her chest|chest)\b|\bheld\b|\bholding\b|\bin (?:my|her|his|our) arms\b|\bcontact nap\b/.test(s);
+  const onPerson = names.some((n) => n && new RegExp(`\\bon ${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(s));
   const nursery = /\bnursery\b|\bhis room\b/.test(s), parents = /\bour room\b|\bparents'? room\b|\bmaster\b|\bbedroom\b/.test(s);
-  if (onParent) return nursery && !parents ? "nursery_on" : "parents_on";
+  if (onParent || onPerson) return nursery && !parents ? "nursery_on" : "parents_on";
   if (/\bcrib\b/.test(s)) return parents && !nursery ? "parents_bassinet" : nursery ? "nursery_crib" : "crib";
   return null;
 }
@@ -149,7 +150,7 @@ export function parseEntry(text, { now = Date.now(), people = [], medNames = [] 
     else if (durMin != null && t != null) d.end = t + durMin * MIN;
     else if (durMin != null && t == null) { d.end = now; d.t = now - durMin * MIN; }
     if (d.settleMin != null && d.t != null) d.downAt = d.t - d.settleMin * MIN;
-    const p = placeOf(s);
+    const p = placeOf(s, people.map(([, n]) => String(n || "").toLowerCase().trim()));
     if (p) d.place = p;
   }
   if (kind === "wake" && t != null) { d.end = t; delete d.t; }

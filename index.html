@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#a9b6c8">
   <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="Leo">
   <meta name="robots" content="noindex, nofollow">
@@ -29,6 +30,13 @@
       <input id="email-in" type="email" required placeholder="you@example.com" autocomplete="email">
       <button class="btn big">Send link</button>
     </form>
+    <p id="ios-note" class="muted small" hidden>On the home screen app, the email link is the surest way in: send it, open the email, press and hold the link, tap Copy, then paste it below. You only do this once on this phone.</p>
+    <div id="paste-box" class="email-form" hidden>
+      <label for="paste-in">Paste the link from the email</label>
+      <input id="paste-in" type="url" inputmode="url" autocomplete="off" autocapitalize="off" placeholder="Paste the sign-in link here">
+      <button id="btn-paste" type="button" class="btn big primary">Sign in with this link</button>
+    </div>
+    <button id="btn-havelink" type="button" class="link small">Already have a sign-in link? Paste it</button>
     <p id="signin-msg" class="muted"></p>
   </section>
 

@@ -4,6 +4,7 @@ import {
   fmtDur, fmtTime, fmtDay, fmtOz, sleepEnd, independentStretches, dailySummary, avg,
 } from "./stats.js";
 import { DEFAULT_PLAN, isOldStarter } from "./plan-default.js";
+import { parseEntry } from "./voice.js";
 
 const $ = (s, r = document) => r.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -31,8 +32,27 @@ const boot = () => S.initAuth((u) => {
   startSubs(startOfDay(addDays(Date.now(), -34)));
 });
 
+const iosHome = !S.isDemo && S.iosHomeScreen();
+const showPaste = () => { $("#paste-box").hidden = false; $("#btn-havelink").hidden = true; };
+if (iosHome) { $("#ios-note").hidden = false; showPaste(); }
+$("#btn-havelink").onclick = () => { showPaste(); $("#paste-in").focus(); };
+$("#btn-paste").onclick = async () => {
+  const text = $("#paste-in").value.trim();
+  if (!text) { $("#signin-msg").textContent = "Paste the link from the sign-in email first."; return; }
+  let email = S.savedEmail() || $("#email-in").value.trim().toLowerCase();
+  if (!email) email = (prompt("Which email did the link go to?") || "").trim().toLowerCase();
+  if (!email) return;
+  $("#signin-msg").textContent = "Signing in…";
+  try { await S.signInWithPastedLink(text, email); $("#signin-msg").textContent = ""; $("#paste-in").value = ""; }
+  catch (e) {
+    $("#signin-msg").textContent = /expired|invalid-action-code/.test(e.code || "") ? "That link is old or already used. Send a new one above." : (e.message || String(e));
+  }
+};
 $("#btn-google").onclick = async () => {
-  try { await S.signInGoogle(); } catch (e) { $("#signin-msg").textContent = "Google sign-in didn't finish: " + (e.message || e); }
+  try { await S.signInGoogle(); } catch (e) {
+    if (e.code === "leo/ios-home-screen") { showPaste(); $("#signin-msg").textContent = e.message; }
+    else $("#signin-msg").textContent = "Google sign-in didn't finish: " + (e.message || e);
+  }
 };
 $("#email-form").onsubmit = async (ev) => {
   ev.preventDefault();
@@ -40,7 +60,10 @@ $("#email-form").onsubmit = async (ev) => {
   if (S.isDemo) { $("#signin-msg").textContent = "Demo mode: no email is sent."; return; }
   try {
     await S.sendEmailLink(email);
-    $("#signin-msg").textContent = `Link sent to ${email}. Open it on this same phone or computer. Check spam if it doesn't arrive in a minute.`;
+    $("#signin-msg").textContent = iosHome
+      ? `Link sent to ${email}. Open the email, press and hold the link, tap Copy, then paste it above. Check spam if it doesn't arrive in a minute.`
+      : `Link sent to ${email}. Open it on this same phone or computer, or copy it and paste it below. Check spam if it doesn't arrive in a minute.`;
+    if (!iosHome) $("#btn-havelink").hidden = false;
   } catch (e) { $("#signin-msg").textContent = "Couldn't send the link: " + (e.message || e); }
 };
 $("#btn-signout").onclick = () => S.signOut();
@@ -259,6 +282,7 @@ function renderToday() {
       <button class="btn" id="b-diaper">🧷 Diaper</button>
       <button class="btn" id="b-med">💊 Medicine</button>
       ${open ? "" : `<button class="btn wide" id="b-past">➕ Add a past sleep</button>`}
+      <button class="btn wide" id="b-voice">🎙️ Say or type an entry</button>
     </div>
     <div class="tiles">
       <div class="tile"><div class="num">${bigNum(fmtOz(r.oz), "oz")}</div><div class="lbl">today · ${r.feeds} feeds</div></div>
@@ -278,6 +302,7 @@ function renderToday() {
   $("#b-feed").onclick = () => feedSheet();
   $("#b-diaper").onclick = () => diaperSheet();
   $("#b-med").onclick = () => medSheet();
+  $("#b-voice").onclick = () => voiceSheet();
   $("#b-sleep") && ($("#b-sleep").onclick = () => sleepSheet({ mode: "start" }));
   root.querySelectorAll("#b-past").forEach((b) => (b.onclick = () => sleepSheet({ mode: "past" })));
   $("#b-wake") && ($("#b-wake").onclick = () => sleepSheet({ event: open, mode: "wake" }));
@@ -1395,6 +1420,93 @@ function medSheet(e = null, at = Date.now()) {
   };
   inp.addEventListener("input", () => { paint(); syncStd(); });
   paint(); syncStd();
+}
+
+// ---------------- VOICE (or typed) ENTRY ----------------
+// A spoken or typed phrase fills in the usual form; nothing saves until someone checks it and taps Save.
+const SpeechRec = typeof window !== "undefined" ? window.SpeechRecognition || window.webkitSpeechRecognition : null;
+function voiceSheet() {
+  openSheet(`
+    <h2>🎙️ Say or type an entry</h2>
+    <p class="muted small">Like "formula, 2 oz at 5 PM", "nap in the crib from 1 to 2:30", "wet diaper" or "gave him his drops at 4". The form opens filled in so you can check it before it saves.</p>
+    ${SpeechRec ? `<button type="button" class="btn big mic" id="v-mic">🎙️ Tap and talk</button>` : `<p class="muted small" id="v-nomic">Voice isn't available in this browser. Type it below, or tap the mic on your keyboard to dictate.</p>`}
+    <div class="field"><label>What happened</label><textarea name="vtext" rows="3" placeholder="e.g. Grandma fed him 3 oz formula at 6:15"></textarea></div>
+    <p class="muted small" id="v-msg"></p>`,
+    async (f) => {
+      const text = f.vtext.value.trim();
+      if (!text) { $("#v-msg").textContent = SpeechRec ? "Tap the mic and talk, or type it." : "Type what happened first."; return false; }
+      const people = peopleOptions().map(([em, label]) => [em, label.replace(/^[^\p{L}\p{N}]+/u, "").trim()]);
+      const d = parseEntry(text, { now: Date.now(), people, medNames: knownMeds() });
+      if (!d) { $("#v-msg").textContent = `I couldn't tell if that was a feed, a sleep, a diaper or medicine. Try a word like "feed", "nap", "diaper" or the medicine's name.`; return false; }
+      if (d.kind === "wake" && !openSleep()) { $("#v-msg").textContent = `No sleep is running right now. Say when he fell asleep too, like "nap in the crib from 1 to 2:30".`; return false; }
+      dlg.close();
+      openDraft(d, text);
+      return false;
+    });
+  $("#s-save").textContent = "Fill it in";
+  const box = form.elements.vtext, mic = $("#v-mic");
+  if (!mic) return;
+  let rec = null;
+  mic.onclick = () => {
+    if (rec) { rec.stop(); return; }
+    rec = new SpeechRec();
+    rec.lang = navigator.language || "en-US";
+    rec.interimResults = true;
+    rec.continuous = false;
+    let final = "";
+    mic.textContent = "⏹️ Listening… tap to stop"; mic.classList.add("on"); $("#v-msg").textContent = "";
+    rec.onresult = (ev) => {
+      let interim = "";
+      for (let i = ev.resultIndex; i < ev.results.length; i++) {
+        if (ev.results[i].isFinal) final += ev.results[i][0].transcript; else interim += ev.results[i][0].transcript;
+      }
+      box.value = (final + interim).trim();
+    };
+    rec.onerror = (ev) => {
+      $("#v-msg").textContent = ev.error === "not-allowed" || ev.error === "service-not-allowed"
+        ? "The microphone isn't allowed here. Type it instead, or tap the mic on your keyboard."
+        : ev.error === "no-speech" ? "I didn't hear anything. Tap the mic and try again." : "Voice didn't work this time. You can type it instead.";
+    };
+    rec.onend = () => {
+      rec = null; mic.textContent = "🎙️ Tap and talk"; mic.classList.remove("on");
+      if (final.trim() && dlg.open) form.requestSubmit();
+    };
+    try { rec.start(); } catch { rec = null; mic.textContent = "🎙️ Tap and talk"; mic.classList.remove("on"); $("#v-msg").textContent = "Voice didn't start. You can type it instead."; }
+  };
+}
+const pickChip = (name, val) => { const c = [...form.querySelectorAll(`.chips[data-name="${name}"] .chip`)].find((x) => x.dataset.val === val); if (c) c.click(); };
+function heardNote(text) {
+  const h2 = form.querySelector("h2");
+  h2 && h2.insertAdjacentHTML("afterend", `<div class="voice-heard">🎙️ You said: “${esc(text)}”. Check it, then tap Save.</div>`);
+}
+function openDraft(d, text) {
+  const now = Date.now();
+  if (d.kind === "feed") {
+    feedSheet(null, d.t ?? now);
+    if (d.food) pickChip("food", d.food);
+    if (d.oz != null) { form.elements.oz.value = d.oz; form.elements.oz.dispatchEvent(new Event("input")); }
+    if (d.who) pickChip("fb", d.who);
+  } else if (d.kind === "sleep") {
+    sleepSheet({ mode: d.end != null ? "past" : "start", at: d.end ?? d.t ?? now });
+    if (d.place) pickChip("place", d.place);
+    if (d.t != null) setWhen("t", d.t);
+    if (d.end != null) setWhen("end", d.end);
+    if (d.downAt != null) setWhen("down", d.downAt);
+    if (d.who) pickChip("pdb", d.who);
+  } else if (d.kind === "wake") {
+    sleepSheet({ event: openSleep(), mode: "wake" });
+    setWhen("end", d.end ?? now);
+  } else if (d.kind === "diaper") {
+    diaperSheet(null, d.t ?? now);
+    if (d.diaper) pickChip("diaper", d.diaper);
+  } else if (d.kind === "med") {
+    medSheet(null, d.t ?? now);
+    const inp = form.elements.med;
+    inp.value = d.med || ""; inp.dispatchEvent(new Event("input"));
+    if (d.dose) form.elements.dose.value = d.dose;
+    if (d.who) pickChip("gb", d.who);
+  }
+  heardNote(text);
 }
 
 const OUTCOMES = [["own", "Fell asleep on his own"], ["helped", "Needed help (held or fed)"], ["stopped", "We stopped the attempt"]];

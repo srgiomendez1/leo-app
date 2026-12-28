@@ -41,16 +41,49 @@ export async function initAuth(onUser) {
   authMod.onAuthStateChanged(auth, (u) => onUser(u ? { email: u.email, displayName: u.displayName } : null));
 }
 
+// Opened from an iPhone or iPad home screen icon. Those apps keep their own storage, separate from Safari,
+// and a Google redirect leaves the app, so sign-in there goes through a popup or a pasted email link.
+const isStandalone = () => navigator.standalone === true || !!window.matchMedia?.("(display-mode: standalone)").matches;
+const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+export const iosHomeScreen = () => isIOS() && isStandalone();
+
 export async function signInGoogle() {
   const p = new fb.GoogleAuthProvider();
   p.setCustomParameters({ prompt: "select_account" });
   try {
     await fb.signInWithPopup(fb.auth, p);
   } catch (e) {
+    if (e.code === "auth/popup-closed-by-user" || e.code === "auth/cancelled-popup-request") throw e;
+    if (iosHomeScreen()) {
+      const err = new Error("Google sign-in didn't finish in the home screen app. Use the email link below instead.");
+      err.code = "leo/ios-home-screen";
+      throw err;
+    }
     // Popups are flaky on some phones; fall back to a full-page redirect.
     if (String(e.code).includes("popup")) await fb.signInWithRedirect(fb.auth, p);
     else throw e;
   }
+}
+
+export const savedEmail = () => localStorage.getItem("leo.emailForSignIn") || "";
+// Finish an email-link sign-in from a link pasted into the app (the home screen app can't receive the tap).
+// Accepts the bare link, a whole pasted email, or a link wrapped by a mail app's redirect.
+export function findSignInLink(text) {
+  const urls = String(text || "").match(/https?:\/\/[^\s<>"']+/g) || [];
+  const tries = [];
+  for (let u of urls) {
+    u = u.replace(/&amp;/g, "&").replace(/[)\].,;]+$/, "");
+    tries.push(u);
+    try { const q = new URL(u).searchParams; for (const k of ["q", "url", "link", "u"]) if (q.get(k)) tries.push(q.get(k)); } catch {}
+  }
+  return tries.find((u) => /[?&]oobCode=/.test(u) && /[?&]mode=signIn/.test(u) && (!fb || fb.isSignInWithEmailLink(fb.auth, u))) || null;
+}
+export async function signInWithPastedLink(text, email) {
+  const link = findSignInLink(text);
+  if (!link) throw new Error("That doesn't look like the sign-in link from the email. Press and hold the link in the email, tap Copy, then paste it here.");
+  if (DEMO) throw new Error("Demo mode: no sign-in needed.");
+  await fb.signInWithEmailLink(fb.auth, email, link);
+  localStorage.removeItem("leo.emailForSignIn");
 }
 
 export async function sendEmailLink(email) {
