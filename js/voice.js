@@ -37,7 +37,7 @@ export function normalize(text) {
 const has = (s, re) => re.test(s);
 const plain = (x) => String(x || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 // A medicine name the phrase mentions: the whole name, or a word sharing its first 6 letters
-// (speech often turns "probióticos" into "probiotics").
+// (speech can turn a Spanish name into its English form).
 function medIn(s, medNames) {
   const p = plain(s), words = p.split(/[^a-z0-9]+/).filter(Boolean);
   return medNames.find((n) => { const q = plain(n).trim(); return q && (p.includes(` ${q}`) || (q.length >= 6 && words.some((w) => w.length >= 6 && w.slice(0, 6) === q.slice(0, 6)))); }) || null;
