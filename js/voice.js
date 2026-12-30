@@ -35,6 +35,13 @@ export function normalize(text) {
 }
 
 const has = (s, re) => re.test(s);
+const plain = (x) => String(x || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+// A medicine name the phrase mentions: the whole name, or a word sharing its first 6 letters
+// (speech often turns "probióticos" into "probiotics").
+function medIn(s, medNames) {
+  const p = plain(s), words = p.split(/[^a-z0-9]+/).filter(Boolean);
+  return medNames.find((n) => { const q = plain(n).trim(); return q && (p.includes(` ${q}`) || (q.length >= 6 && words.some((w) => w.length >= 6 && w.slice(0, 6) === q.slice(0, 6)))); }) || null;
+}
 
 // The most recent moment at h:m (today or yesterday) that isn't in the future.
 function pastAt(now, h, m) {
@@ -73,6 +80,7 @@ function clockTimes(s) {
 
 const PLACE_WORDS = [
   ["car_seat", /\bcar ?seat\b|\bin the car\b/],
+  ["pack_n_play", /\bpack ?(?:n|and|in|'n'|-n-) ?play\b|\bpack-n-play\b|\bpack n play\b|\bplay ?yard\b|\bplaypen\b|\btravel crib\b|\bportable crib\b/],
   ["parents_bassinet", /\bbassinet\b/],
 ];
 function placeOf(s, names = []) {
@@ -81,13 +89,13 @@ function placeOf(s, names = []) {
   const onPerson = names.some((n) => n && new RegExp(`\\bon ${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(s));
   const nursery = /\bnursery\b|\bhis room\b/.test(s), parents = /\bour room\b|\bparents'? room\b|\bmaster\b|\bbedroom\b/.test(s);
   if (onParent || onPerson) return nursery && !parents ? "nursery_on" : "parents_on";
-  if (/\bcrib\b/.test(s)) return parents && !nursery ? "parents_bassinet" : nursery ? "nursery_crib" : "crib";
+  if (/\bcrib\b/.test(s)) return "crib";
   return null;
 }
 
 function kindOf(s, medNames) {
   if (has(s, /\bdiaper\b|\bnappy\b|\bpee(d)?\b|\bpoop(ed|y)?\b|\bsoiled\b|\bdirty\b|\bblowout\b/)) return "diaper";
-  if (has(s, /\bmedicine\b|\bmeds?\b|\bdose\b|\bdrops\b|\bml\b|\bmg\b/) || medNames.some((n) => n && s.includes(` ${n.toLowerCase()}`))) return "med";
+  if (has(s, /\bmedicine\b|\bmeds?\b|\bdose\b|\bdrops\b|\bml\b|\bmg\b/) || medIn(s, medNames)) return "med";
   if (has(s, /\b(?:gave|give)(?: him)?\b/) && !has(s, /\bfeed\b|\bfed\b|\bbottle\b|\bformula\b|\bmilk\b|\boz\b|\bounces?\b|\bsolids?\b|\bbath\b/)) return "med";
   if (has(s, /\bwoke\b|\bwoken\b|\bawake\b|\bup from\b|\bwake ?up\b/) && !has(s, /\bnap\b|\bslept\b|\bfrom \S+ (?:to|until|till)\b/)) return "wake";
   if (has(s, /\bsleep\b|\bsleeping\b|\bslept\b|\basleep\b|\bnap\b|\bnapping\b|\bput (?:him )?down\b|\bdown for\b|\bbedtime\b/)) return "sleep";
@@ -165,7 +173,7 @@ export function parseEntry(text, { now = Date.now(), people = [], medNames = [] 
     if (!d.diaper) delete d.diaper;
   }
   if (kind === "med") {
-    const known = medNames.find((n) => n && s.includes(` ${n.toLowerCase()}`));
+    const known = medIn(s, medNames);
     if (known) d.med = known;
     else {
       const g = s.match(/\b(?:gave(?: him)?|give(?: him)?|had)\s+(?:some\s+|his\s+|the\s+)?([a-z][a-z'-]{2,20}(?:\s[a-z][a-z'-]{2,20})?)\b/);

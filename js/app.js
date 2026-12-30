@@ -1,6 +1,6 @@
 import * as S from "./store.js";
 import {
-  PLACES, PLACE_ORDER, FOODS, FOOD_ORDER, MIN, startOfDay, addDays, dayKey,
+  PLACES, PLACE_ORDER, placeKey, FOODS, FOOD_ORDER, MIN, startOfDay, addDays, dayKey,
   fmtDur, fmtTime, fmtDay, fmtOz, sleepEnd, independentStretches, dailySummary, avg,
 } from "./stats.js";
 import { DEFAULT_PLAN, isOldStarter } from "./plan-default.js";
@@ -1521,7 +1521,7 @@ function sleepSheet({ event: e = null, mode = null, at = Date.now() } = {}) {
   const lastPlace = lastOf("sleep")?.place;
   openSheet(`
     <h2>${title}</h2>
-    <div class="field"><span class="lab">Where</span>${chipsHTML("place", PLACE_ORDER.map((p) => [p, PLACES[p].label]), e?.place || lastPlace || "nursery_crib")}</div>
+    <div class="field"><span class="lab">Where</span>${chipsHTML("place", PLACE_ORDER.map((p) => [p, PLACES[p].label]), placeKey(e?.place || lastPlace || "crib"))}</div>
     <div class="field"><label>Put down <span class="muted">(optional)</span></label>${whenHTML("down", e?.downAt ?? null, { dateFrom: startT, follow: "t" })}</div>
     <div class="field"><label>Fell asleep</label>${whenHTML("t", startT, { req: true })}</div>
     <div class="field"><span class="lab">Took to fall asleep</span><div class="chips settle">${SETTLE.map(([m, l]) => `<button type="button" class="chip" data-m="${m}">${l}</button>`).join("")}</div>
@@ -1616,7 +1616,7 @@ function moveSheet(e) {
   openSheet(`
     <h2>Moved him</h2>
     <p class="muted">Ends the sleep in ${esc(PLACES[e.place]?.short)} and starts a new one where he is now.</p>
-    <div class="field"><span class="lab">Now sleeping in</span>${chipsHTML("place", PLACE_ORDER.filter((p) => p !== e.place).map((p) => [p, PLACES[p].label]), "")}</div>
+    <div class="field"><span class="lab">Now sleeping in</span>${chipsHTML("place", PLACE_ORDER.filter((p) => p !== placeKey(e.place)).map((p) => [p, PLACES[p].label]), "")}</div>
     <div class="field"><label>When</label>${whenHTML("t", Date.now(), { req: true })}</div>
     <div class="field"><label>Why (optional)</label><input name="note" placeholder="e.g. woke crying at 50 min, transferred back"></div>
     ${e.learning?.on ? `<div class="box"><div class="lab" style="font-weight:600">Sleep learning attempt</div>

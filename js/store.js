@@ -379,7 +379,7 @@ function sampleEvents() {
       out.push({ id: id(), kind: "feed", t: base + 12.5 * H, oz: 2, food: "solids", note: "Cerebelly", by: "demo" });
     const naps = [
       [8.75, rnd(40, 70), Math.random() < 0.5 + progress * 0.3 ? "nursery_crib" : "nursery_on"],
-      [12, rnd(50, 90), Math.random() < 0.4 + progress * 0.3 ? "parents_bassinet" : "parents_on"],
+      [12, rnd(50, 90), d % 5 === 2 ? "pack_n_play" : Math.random() < 0.4 + progress * 0.3 ? "parents_bassinet" : "parents_on"],
       [15.5, rnd(30, 50), d % 4 === 1 ? "car_seat" : "nursery_on"],
     ];
     for (const [h, mins, place] of naps) {

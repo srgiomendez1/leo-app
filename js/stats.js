@@ -1,14 +1,17 @@
 // Pure helpers: labels, day bucketing and the numbers behind the dashboard.
 export const PLACES = {
   crib: { label: "Crib", short: "Crib", indep: true, color: "#0076b6" },
+  pack_n_play: { label: "Pack n play / travel crib", short: "Pack n play", indep: true, color: "#3f6489" },
   parents_bassinet: { label: "Parents' room, bassinet", short: "Bassinet", indep: true, color: "#8fb3cf" },
-  nursery_crib: { label: "Nursery, crib", short: "Nursery crib", indep: true, color: "#3f6489" },
+  // Older logs: "Nursery, crib" was merged into Crib (Dec 2026). Kept so those sleeps still read and count as Crib.
+  nursery_crib: { label: "Crib", short: "Crib", indep: true, color: "#0076b6", alias: "crib" },
   parents_on: { label: "Parents' room, on a parent", short: "On parent (P)", indep: false, color: "#d9a066" },
   nursery_on: { label: "Nursery, on a parent", short: "On parent (N)", indep: false, color: "#b4683c" },
   // Car seat: logged like any sleep, but never counted as on his own or toward the crib leaderboard.
   car_seat: { label: "Car seat", short: "Car seat", indep: false, color: "#6f7782", icon: "🚗" },
 };
-export const PLACE_ORDER = ["crib", "parents_bassinet", "nursery_crib", "parents_on", "nursery_on", "car_seat"];
+export const PLACE_ORDER = ["crib", "pack_n_play", "parents_bassinet", "parents_on", "nursery_on", "car_seat"];
+export const placeKey = (p) => PLACES[p]?.alias || p;
 
 export const FOODS = {
   formula: { label: "Formula", color: "#6f8aa6" },
@@ -95,7 +98,8 @@ export function dailySummary(events, from, days, now = Date.now()) {
         const m = overlapMin(e, a, b, now);
         if (m > 0) {
           r.sleepMin += m;
-          if (e.place in r.sleepBy) r.sleepBy[e.place] += m;
+          const pk = placeKey(e.place);
+          if (pk in r.sleepBy) r.sleepBy[pk] += m;
         }
         if (e.learning?.on && e.t >= a && e.t < b) r.attempts.push(e);
       }
