@@ -98,7 +98,8 @@ export async function signOut() {
 
 // ---------- events (feeds + sleeps) ----------
 // feed:  { kind:"feed", t, oz, food, note, by }
-// sleep: { kind:"sleep", t (=fell asleep), downAt (=put down, optional), end|null, place, note, learning:{on,checks,minutesToSleep,outcome}, by, putDownBy, helpedBy (team effort, optional), split ("half"|"full") }
+// sleep: { kind:"sleep", t (=fell asleep), downAt (=put down, optional), end|null, place, note, learning:{on,checks,minutesToSleep,outcome}, by, putDownBy, helpedBy (team effort, optional), split ("half"|"full"),
+//           resettles: [{ t, min, how: ["pat"|"shush"|...], by, note }] (woke mid-sleep and was settled back without ending the sleep) }
 // diaper: { kind:"diaper", t, diaper:"wet"|"soiled"|"both", note, by }
 // feed:   { kind:"feed", t, food, oz, note, by (who logged it), fedBy (who fed him, optional) }
 // med:    { kind:"med", t, med (name as typed), dose (text as typed), note, by, givenBy }

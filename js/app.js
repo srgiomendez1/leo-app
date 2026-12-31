@@ -112,6 +112,7 @@ function startSubs(since) {
       render();
     }, onDataError);
     importInfoFromLink();
+    addMedsFromLink();
   }
 }
 
@@ -148,6 +149,12 @@ function evIcon(e) {
   if (e.kind === "med") return "💊";
   return PLACES[e.place]?.icon || (PLACES[e.place]?.indep ? "🛏️" : "🤗");
 }
+const resettleText = (e) => {
+  const r = e.resettles || [];
+  if (!r.length) return "";
+  const m = r.reduce((x, y) => x + (+y.min || 0), 0);
+  return `resettled ${r.length}×${m ? ` (${fmtDur(m)})` : ""}`;
+};
 function evLine(e) {
   if (e.kind === "feed") {
     const what = FOODS[e.food]?.label || "Feed";
@@ -163,7 +170,7 @@ function evLine(e) {
   const down = s == null ? "" : `put down ${fmtTime(e.downAt)}, asleep ${s ? `after ${s} min` : "right away"}`;
   return {
     main: `${e.end == null ? "Sleeping" : "Slept"} ${dur} · ${PLACES[e.place]?.short || e.place}`,
-    sub: [e.note, down].filter(Boolean).join(" · ") + l,
+    sub: [e.note, down, resettleText(e)].filter(Boolean).join(" · ") + l,
   };
 }
 function listHTML(evs) {
@@ -254,7 +261,8 @@ function renderToday() {
     status = `<div class="card"><div class="status"><div class="big-emoji">${PLACES[open.place]?.icon || (PLACES[open.place]?.indep ? "😴" : "🤗")}</div><div>
       <div class="what">Sleeping</div><div class="bignum">${bigDur(mins)}</div>
       <div class="muted">Since ${fmtTime(open.t)}${open.downAt ? ` (put down ${fmtTime(open.downAt)})` : ""} · ${esc(PLACES[open.place]?.label)}${open.learning?.on ? " · sleep learning" : ""}</div></div></div>
-      <div class="status-actions"><button class="btn teal big" id="b-wake">Woke up</button><button class="btn big" id="b-move">Moved him</button></div></div>`;
+      <div class="status-actions"><button class="btn teal big" id="b-wake">Woke up</button><button class="btn big" id="b-move">Moved him</button>
+        <button class="btn wide" id="b-resettle">🤚 Woke and resettled${open.resettles?.length ? ` (${open.resettles.length} so far)` : ""}</button></div></div>`;
   } else {
     const lastSleep = lastOf("sleep");
     const feedLine = lastFeed ? `Last feed ${fmtDur((now - lastFeed.t) / MIN)} ago (${fmtTime(lastFeed.t)}${lastFeed.oz ? ", " + fmtOz(lastFeed.oz) + " oz" : ""})` : "No feeds logged yet";
@@ -307,6 +315,7 @@ function renderToday() {
   root.querySelectorAll("#b-past").forEach((b) => (b.onclick = () => sleepSheet({ mode: "past" })));
   $("#b-wake") && ($("#b-wake").onclick = () => sleepSheet({ event: open, mode: "wake" }));
   $("#b-move") && ($("#b-move").onclick = () => moveSheet(open));
+  $("#b-resettle") && ($("#b-resettle").onclick = () => resettleSheet(open));
   wireList(root);
   wirePhotos(root);
   root.querySelectorAll("[data-me]").forEach((b) => (b.onclick = (ev) => { ev.stopPropagation(); profileSheet(false); }));
@@ -420,11 +429,14 @@ function renderTrends() {
       <div class="tile"><div class="num">${best ? bigDur(best.longestIndep) : "–"}</div><div class="lbl">best on his own${best ? " (" + fmtDay(best.day) + ")" : ""}</div></div>
     </div>
     <div class="card"><h3>Longest stretch on his own (minutes)</h3><div class="chart-box"><canvas id="c-indep"></canvas></div>
-      <p class="muted">Crib, bassinet or nursery crib, back to back moves counted as one stretch.</p></div>
+      <p class="muted">Crib, pack n play or bassinet, back to back moves counted as one stretch.</p></div>
     <div class="card"><h3>Sleep by place (hours a day)</h3><div class="chart-box"><canvas id="c-sleep"></canvas></div></div>
     <div class="card"><h3>Ounces a day by type</h3><div class="chart-box"><canvas id="c-oz"></canvas></div></div>
     <div class="card"><h3>Diapers a day</h3><div class="chart-box"><canvas id="c-diaper"></canvas></div>
       <p class="muted">A change that was both wet and soiled counts in both bars.</p></div>
+    <div class="card"><h3>Woke and resettled</h3>${rows.some((r) => r.resettles)
+      ? `<div class="chart-box"><canvas id="c-resettle"></canvas></div><p class="muted">Times he woke mid-sleep and was settled back without ending the sleep. ${(() => { const n = rows.reduce((x, r) => x + r.resettles, 0), m = rows.reduce((x, r) => x + r.resettleMin, 0); return `${n} in these days${m ? `, about ${fmtDur(m)} of settling in all` : ""}.`; })()}</p>`
+      : `<p class="muted">None logged in these days. While he's asleep, use 🤚 Woke and resettled on Today.</p>`}</div>
     <div class="card"><h3>Medicine doses a day</h3>${rows.some((r) => r.meds)
       ? `<div class="chart-box"><canvas id="c-med"></canvas></div>`
       : `<p class="muted">None logged in these days. Use 💊 Medicine on Today.</p>`}</div>
@@ -466,6 +478,12 @@ function drawCharts(rows, attempts) {
       { label: "Wet", data: rows.map((r) => r.wet), backgroundColor: "#8fb3cf" },
       { label: "Soiled", data: rows.map((r) => r.soiled), backgroundColor: "#b08a5a" },
     ] },
+    options: { ...base, scales: { x: { grid: { display: false } }, y: { beginAtZero: true, ticks: { precision: 0 } } } },
+  }));
+  if ($("#c-resettle")) st.charts.push(new Chart($("#c-resettle"), {
+    type: "bar",
+    data: { labels, datasets: [{ label: "Times", data: rows.map((r) => r.resettles), backgroundColor: "#0076b6" },
+      { label: "Minutes", data: rows.map((r) => Math.round(r.resettleMin)), backgroundColor: "#d9a066" }] },
     options: { ...base, scales: { x: { grid: { display: false } }, y: { beginAtZero: true, ticks: { precision: 0 } } } },
   }));
   if ($("#c-med")) {
@@ -608,15 +626,15 @@ const csvCell = (v) => {
 };
 export function entriesToCSV(events) {
   const head = ["Type", "Date", "Start", "End", "Minutes", "Ounces", "Food", "Diaper", "Place", "On his own", "Put down",
-    "Minutes to fall asleep", "Sleep learning", "Check-ins", "Outcome", "Note", "Logged by", "Put down by", "Medicine", "Dose", "Given or fed by"];
+    "Minutes to fall asleep", "Sleep learning", "Check-ins", "Outcome", "Note", "Logged by", "Put down by", "Medicine", "Dose", "Given or fed by", "Resettles"];
   const rows = events.map((e) => {
     const by = nameOf(e.by);
     if (e.kind === "feed") return ["Feed", xDate(e.t), xTime(e.t), "", "", e.oz ?? "", FOODS[e.food]?.label || e.food || "",
-      "", "", "", "", "", "", "", "", e.note || "", by, "", "", "", nameOf(creditOf(e))];
+      "", "", "", "", "", "", "", "", e.note || "", by, "", "", "", nameOf(creditOf(e)), ""];
     if (e.kind === "med") return ["Medicine", xDate(e.t), xTime(e.t), "", "", "", "", "", "", "", "", "", "", "", "",
-      e.note || "", by, "", e.med || "", e.dose || "", nameOf(creditOf(e))];
+      e.note || "", by, "", e.med || "", e.dose || "", nameOf(creditOf(e)), ""];
     if (e.kind === "diaper") return ["Diaper", xDate(e.t), xTime(e.t), "", "", "", "", DIAPER_LABEL[e.diaper] || e.diaper || "",
-      "", "", "", "", "", "", "", e.note || "", by, "", "", "", ""];
+      "", "", "", "", "", "", "", e.note || "", by, "", "", "", "", ""];
     const L = e.learning || {};
     const end = e.end == null ? null : e.end;
     const settle = L.on && L.minutesToSleep != null ? L.minutesToSleep : settleOf(e);
@@ -624,7 +642,8 @@ export function entriesToCSV(events) {
       end == null ? "" : Math.round((end - e.t) / MIN), "", "", "", PLACES[e.place]?.label || e.place || "",
       PLACES[e.place]?.indep ? "yes" : "no", e.downAt ? xTime(e.downAt) : "", settle ?? "",
       L.on ? "yes" : "", L.on ? (L.checks ?? "") : "", L.on ? (Object.fromEntries(OUTCOMES)[L.outcome] || L.outcome || "") : "",
-      e.note || "", by, e.putDownBy ? nameOf(e.putDownBy) + (helperOf(e) ? ` with ${nameOf(helperOf(e))} (${e.split === "full" ? "full time each" : "50/50"})` : "") : "", "", "", ""];
+      e.note || "", by, e.putDownBy ? nameOf(e.putDownBy) + (helperOf(e) ? ` with ${nameOf(helperOf(e))} (${e.split === "full" ? "full time each" : "50/50"})` : "") : "", "", "", "",
+      (e.resettles || []).map((r) => `${xTime(r.t)} ${r.min ? r.min + " min" : ""} ${(r.how || []).map((h) => HOW_LABEL[h] || h).join("/")}`.replace(/\s+/g, " ").trim()).join("; ")];
   });
   return [head, ...rows].map((r) => r.map(csvCell).join(",")).join("\r\n") + "\r\n";
 }
@@ -796,7 +815,7 @@ function leaderboardHTML(now) {
     }).join("")}</ol>
     <div class="lb-foot">${streak ? `<span class="badge hot">🔥 Bedtime streak: ${streak} night${streak > 1 ? "s" : ""}</span>` : ""}
       ${lastTop ? `<span class="muted small">Last week: ${esc(nameOf(lastTop[0]))} with ${fmtDur(lastTop[1])}</span>` : ""}</div>
-    <p class="muted small" style="margin:.4rem 0 0">Counts crib and bassinet sleep, credited to whoever put him down, or split for a team effort. Tap a name to see what counted. The streak counts nights he was asleep in his crib or bassinet by 7 PM.</p></div>`;
+    <p class="muted small" style="margin:.4rem 0 0">Counts crib, pack n play and bassinet sleep, credited to whoever put him down, or split for a team effort. Tap a name to see what counted. The streak counts nights he was asleep in one of those by 7 PM.</p></div>`;
 }
 // Tap a person on the leaderboard: every crib or bassinet sleep that counted for them this week, newest first.
 function champSheet(em, now = Date.now()) {
@@ -1136,6 +1155,24 @@ function renderInfoEdit(root) {
 
 // A one-time link (#import-info=...) loads text into the page. The text rides in the
 // link itself, so it never sits in this public code.
+// A link like .../#add-meds=Name|Other adds medicine names to everyone's standard list. The names live only in the
+// link and then in the database behind sign-in, never in this public code.
+async function addMedsFromLink() {
+  const m = location.hash.match(/^#add-meds=(.+)$/);
+  if (!m) return;
+  history.replaceState(null, "", location.pathname + location.search);
+  let names;
+  try { names = decodeURIComponent(m[1]).split("|").map((x) => x.trim()).filter((x) => /^[\p{L}\p{N} '.-]{2,40}$/u.test(x)).slice(0, 8); }
+  catch { names = []; }
+  if (!names.length) return;
+  for (let i = 0; i < 50 && st.stdMeds === undefined; i++) await new Promise((r) => setTimeout(r, 100));
+  const cur = st.stdMeds || [];
+  const add = names.filter((n) => !cur.some((c) => c.toLowerCase() === n.toLowerCase()));
+  if (!add.length) { alert(`${names.join(" and ")} ${names.length > 1 ? "are" : "is"} already on everyone's medicine list.`); return; }
+  if (!confirm(`Add ${add.join(" and ")} to everyone's medicine list? They'll show first when anyone logs medicine.`)) return;
+  try { await S.saveStdMeds([...cur, ...add], lc(st.user.email)); st.stdMeds = [...cur, ...add]; alert(`Added ${add.join(" and ")}.`); }
+  catch (e) { alert("Couldn't add them: " + (e.message || e)); }
+}
 async function importInfoFromLink() {
   const m = location.hash.match(/^#import-info=([A-Za-z0-9_-]+)$/);
   if (!m) return;
@@ -1428,7 +1465,7 @@ const SpeechRec = typeof window !== "undefined" ? window.SpeechRecognition || wi
 function voiceSheet() {
   openSheet(`
     <h2>🎙️ Say or type an entry</h2>
-    <p class="muted small">Like "formula, 2 oz at 5 PM", "nap in the crib from 1 to 2:30", "wet diaper" or "gave him his drops at 4". The form opens filled in so you can check it before it saves.</p>
+    <p class="muted small">Like "formula, 2 oz at 5 PM", "nap in the crib from 1 to 2:30", "wet diaper", "patted him back to sleep for 3 minutes" or "gave him his drops at 4". The form opens filled in so you can check it before it saves.</p>
     ${SpeechRec ? `<button type="button" class="btn big mic" id="v-mic">🎙️ Tap and talk</button>` : `<p class="muted small" id="v-nomic">Voice isn't available in this browser. Type it below, or tap the mic on your keyboard to dictate.</p>`}
     <div class="field"><label>What happened</label><textarea name="vtext" rows="3" placeholder="e.g. Grandma fed him 3 oz formula at 6:15"></textarea></div>
     <p class="muted small" id="v-msg"></p>`,
@@ -1438,6 +1475,7 @@ function voiceSheet() {
       const people = peopleOptions().map(([em, label]) => [em, label.replace(/^[^\p{L}\p{N}]+/u, "").trim()]);
       const d = parseEntry(text, { now: Date.now(), people, medNames: knownMeds() });
       if (!d) { $("#v-msg").textContent = `I couldn't tell if that was a feed, a sleep, a diaper or medicine. Try a word like "feed", "nap", "diaper" or the medicine's name.`; return false; }
+      if (d.kind === "resettle" && !sleepAt(d.t ?? Date.now())) { $("#v-msg").textContent = "I couldn't find a sleep at that time to add the resettle to. Log the sleep first, or say the time he woke."; return false; }
       if (d.kind === "wake" && !openSleep()) { $("#v-msg").textContent = `No sleep is running right now. Say when he fell asleep too, like "nap in the crib from 1 to 2:30".`; return false; }
       dlg.close();
       openDraft(d, text);
@@ -1496,6 +1534,13 @@ function openDraft(d, text) {
   } else if (d.kind === "wake") {
     sleepSheet({ event: openSleep(), mode: "wake" });
     setWhen("end", d.end ?? now);
+  } else if (d.kind === "resettle") {
+    const sl = sleepAt(d.t ?? now);
+    resettleSheet(sl);
+    if (d.t != null) setWhen("t", Math.min(d.t, sleepEnd(sl)));
+    if (d.min != null) { form.elements.rmin.value = d.min; form.elements.rmin.dispatchEvent(new Event("input")); }
+    if (d.how?.length) form.querySelectorAll(".rs-how .chip").forEach((c) => { if (c.classList.contains("on") !== d.how.includes(c.dataset.how)) c.click(); });
+    if (d.who) pickChip("rby", d.who);
   } else if (d.kind === "diaper") {
     diaperSheet(null, d.t ?? now);
     if (d.diaper) pickChip("diaper", d.diaper);
@@ -1508,6 +1553,48 @@ function openDraft(d, text) {
   }
   heardNote(text);
 }
+
+// ---------------- RESETTLES ----------------
+// He woke mid-sleep and someone settled him back (patting, shushing...) without ending the sleep.
+// Kept inside the sleep as resettles[], so the sleep stays one piece.
+const HOWS = [["pat", "Patted"], ["shush", "Shushed"], ["pacifier", "Pacifier"], ["rock", "Rocked"], ["pickup", "Picked up"], ["feed", "Fed"]];
+const HOW_LABEL = Object.fromEntries(HOWS);
+function resettleSheet(sleep, idx = null) {
+  const list = [...(sleep.resettles || [])];
+  const r = idx != null ? list[idx] : null;
+  const how = new Set(r?.how || ["pat"]);
+  openSheet(`
+    <h2>${r ? "Edit resettle" : "Woke and resettled"}</h2>
+    <p class="muted small">Part of the ${esc(PLACES[sleep.place]?.short || "")} sleep from ${fmtTime(sleep.t)}. The sleep keeps going.</p>
+    <div class="field"><label>When he woke</label>${whenHTML("t", r?.t ?? Math.min(Date.now(), sleepEnd(sleep)), { req: true })}</div>
+    <div class="field"><label>How long it took to settle him</label>
+      <div class="chips rs-min" style="margin-bottom:.4rem">${[1, 2, 3, 5, 10, 15].map((m) => `<button type="button" class="chip" data-min="${m}">${m} min</button>`).join("")}</div>
+      <input type="number" name="rmin" inputmode="numeric" min="0" max="180" value="${r?.min ?? ""}" placeholder="Minutes"></div>
+    <div class="field"><span class="lab">How <span class="muted">(pick any)</span></span>
+      <div class="chips rs-how">${HOWS.map(([k, l]) => `<button type="button" class="chip ${how.has(k) ? "on" : ""}" data-how="${k}">${l}</button>`).join("")}</div></div>
+    <div class="field"><span class="lab">Who settled him</span>${chipsHTML("rby", peopleOptions(), lc(r?.by || st.user.email))}</div>
+    <div class="field"><label>Note</label><input name="note" value="${esc(r?.note || "")}" placeholder="e.g. didn't move him, back asleep fast"></div>`,
+    async (f) => {
+      const t = fromInput(f.t.value);
+      const end = sleep.end ?? Date.now() + 5 * MIN;
+      if (t < sleep.t || t > end) { alert(`That time is outside this sleep (${fmtTime(sleep.t)} to ${sleep.end ? fmtTime(sleep.end) : "now"}).`); return false; }
+      const item = { t, min: f.rmin.value === "" ? null : +f.rmin.value, how: [...how], by: f.rby.value || lc(st.user.email), note: f.note.value.trim() };
+      if (idx != null) list[idx] = item; else list.push(item);
+      list.sort((a, b) => a.t - b.t);
+      await S.updateEvent(sleep.id, { resettles: list });
+    },
+    idx != null ? () => S.updateEvent(sleep.id, { resettles: list.filter((_, i) => i !== idx) }) : null);
+  const inp = form.elements.rmin, mins = form.querySelectorAll(".rs-min .chip");
+  const paint = () => mins.forEach((c) => c.classList.toggle("on", +c.dataset.min === +inp.value && inp.value !== ""));
+  mins.forEach((c) => (c.onclick = () => { inp.value = c.dataset.min; paint(); }));
+  inp.addEventListener("input", paint); paint();
+  form.querySelectorAll(".rs-how .chip").forEach((c) => (c.onclick = () => {
+    how.has(c.dataset.how) ? how.delete(c.dataset.how) : how.add(c.dataset.how);
+    c.classList.toggle("on", how.has(c.dataset.how));
+  }));
+}
+// The sleep a resettle at time t belongs to: one that covers t, else the sleep running now.
+const sleepAt = (t) => [...st.events].reverse().find((e) => e.kind === "sleep" && e.t <= t && t <= sleepEnd(e) + 5 * MIN) || openSleep();
 
 const OUTCOMES = [["own", "Fell asleep on his own"], ["helped", "Needed help (held or fed)"], ["stopped", "We stopped the attempt"]];
 
@@ -1538,6 +1625,10 @@ function sleepSheet({ event: e = null, mode = null, at = Date.now() } = {}) {
         <div class="field"><label>Minutes to fall asleep</label><input type="number" name="mts" min="0" inputmode="numeric" value="${L.minutesToSleep ?? ""}"></div></div>
       <div class="field"><span class="lab">How it went</span>${chipsHTML("outcome", OUTCOMES, L.outcome || "")}</div>
     </div>
+    ${e ? `<div class="field"><span class="lab">Woke and resettled</span>
+      ${(e.resettles || []).length ? `<ul class="list rs-list">${e.resettles.map((r, i) => `<li data-rs="${i}"><div class="ic">🤚</div><div class="main"><div>${fmtTime(r.t)}${r.min ? ` · ${esc(fmtDur(r.min))}` : ""}</div>
+        <div class="sub">${esc((r.how || []).map((h) => HOW_LABEL[h] || h).join(", "))}${r.by ? ` · ${esc(nameOf(r.by))}` : ""}${r.note ? ` · ${esc(r.note)}` : ""}</div></div></li>`).join("")}</ul>` : ""}
+      <button type="button" class="btn small" id="rs-add">+ Add a resettle</button></div>` : ""}
     <div class="field"><label>Note</label><input name="note" value="${esc(e?.note || "")}" placeholder="e.g. lots of active sleep, fussy after feed"></div>`,
     async (f) => {
       const data = {
@@ -1567,6 +1658,10 @@ function sleepSheet({ event: e = null, mode = null, at = Date.now() } = {}) {
     e ? () => S.deleteEvent(e.id) : null);
   form.elements.lon.onchange = () => { $("#learn").hidden = !form.elements.lon.checked; syncSettle(); };
   wireSettle(L);
+  if (e) {
+    $("#rs-add").onclick = () => { dlg.close(); resettleSheet(e); };
+    form.querySelectorAll("[data-rs]").forEach((li) => (li.onclick = () => { dlg.close(); resettleSheet(e, +li.dataset.rs); }));
+  }
   // Team effort: hide the person already picked under "Put down by", and show the split choice once someone helps.
   const helpChips = () => form.querySelectorAll('.chips[data-name="help"] .chip');
   const helpSync = () => {

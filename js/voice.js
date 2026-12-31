@@ -96,6 +96,8 @@ function placeOf(s, names = []) {
 function kindOf(s, medNames) {
   if (has(s, /\bdiaper\b|\bnappy\b|\bpee(d)?\b|\bpoop(ed|y)?\b|\bsoiled\b|\bdirty\b|\bblowout\b/)) return "diaper";
   if (has(s, /\bmedicine\b|\bmeds?\b|\bdose\b|\bdrops\b|\bml\b|\bmg\b/) || medIn(s, medNames)) return "med";
+  if (has(s, /\bresettl|\bsettled? him\b|\bsettle him back\b|\bsoothed\b|\bpatt?(?:ed|ing)\b|\bshush(?:ed|ing)?\b|\bpacifier\b|\bbinky\b|\bpaci\b|\bback to sleep\b/)
+    && !has(s, /\bfrom \S+ (?:to|until|till) \S+(?! min)|\bfeed\b|\bfed\b|\bbottle\b|\bdiaper\b|\boz\b|\bounces?\b/)) return "resettle";
   if (has(s, /\b(?:gave|give)(?: him)?\b/) && !has(s, /\bfeed\b|\bfed\b|\bbottle\b|\bformula\b|\bmilk\b|\boz\b|\bounces?\b|\bsolids?\b|\bbath\b/)) return "med";
   if (has(s, /\bwoke\b|\bwoken\b|\bawake\b|\bup from\b|\bwake ?up\b/) && !has(s, /\bnap\b|\bslept\b|\bfrom \S+ (?:to|until|till)\b/)) return "wake";
   if (has(s, /\bsleep\b|\bsleeping\b|\bslept\b|\basleep\b|\bnap\b|\bnapping\b|\bput (?:him )?down\b|\bdown for\b|\bbedtime\b/)) return "sleep";
@@ -133,6 +135,9 @@ export function parseEntry(text, { now = Date.now(), people = [], medNames = [] 
   const settle = s.match(/\b(?:took|taking)\s+(\d+)\s*(?:min|mins|minutes)\b|\basleep (?:after|in)\s+(\d+)\s*(?:min|mins|minutes)\b|\b(\d+)\s*(?:min|mins|minutes) to (?:fall asleep|fall a sleep|settle|go down)\b/);
   if (settle) { d.settleMin = +(settle[1] || settle[2] || settle[3]); s = s.replace(settle[0], " "); }
   else if (/\b(?:fell asleep|asleep) (?:right away|straight away|immediately)\b/.test(s)) d.settleMin = 0;
+  const span = s.match(/\b(\d+)\s*(?:-|to|or)\s*(\d+)\s*(?:min|mins|minutes)\b/);
+  let spanMin = null;
+  if (span) { spanMin = Math.max(+span[1], +span[2]); s = s.replace(span[0], " "); }
   const dur = s.match(/\bfor\s+(\d+(?:\.\d+)?)\s*(hours?|hrs?|minutes?|mins?)\b(?:\s+and\s+(\d+)\s*(?:minutes?|mins?))?/);
   let durMin = null;
   if (dur) { durMin = /^h/.test(dur[2]) ? +dur[1] * 60 + (dur[3] ? +dur[3] : 0) : +dur[1]; s = s.replace(dur[0], " "); }
@@ -162,6 +167,18 @@ export function parseEntry(text, { now = Date.now(), people = [], medNames = [] 
     if (p) d.place = p;
   }
   if (kind === "wake" && t != null) { d.end = t; delete d.t; }
+  if (kind === "resettle") {
+    const mins = spanMin ?? durMin ?? d.settleMin ?? (() => { const m = s.match(/\b(\d+)\s*(?:min|mins|minutes)\b(?!\s+ago)/); return m ? +m[1] : null; })();
+    if (mins != null) d.min = mins;
+    delete d.settleMin;
+    const how = [];
+    if (/\bpatt?(?:ed|ing)?\b|\bpat\b/.test(s)) how.push("pat");
+    if (/\bshush/.test(s)) how.push("shush");
+    if (/\bpacifier\b|\bbinky\b|\bpaci\b/.test(s)) how.push("pacifier");
+    if (/\brock(?:ed|ing)?\b/.test(s)) how.push("rock");
+    if (/\bpick(?:ed)? (?:him )?up\b|\bheld him\b/.test(s)) how.push("pickup");
+    if (how.length) d.how = how;
+  }
   if (kind === "feed") {
     if (/\bformula\b/.test(s)) d.food = "formula";
     else if (/\bbreast\b|\bmama'?s milk\b|\bmom'?s milk\b|\bmommy'?s milk\b|\bmother'?s milk\b|\bnursed\b|\bnursing\b|\bpumped\b|\bbreastmilk\b/.test(s)) d.food = "breast";
